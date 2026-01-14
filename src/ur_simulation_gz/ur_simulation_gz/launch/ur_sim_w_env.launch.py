@@ -45,7 +45,11 @@ def launch_setup(context, *args, **kwargs):
             "-allow_renaming",
             "true", 
         ],)
-    
+    gripper_controller_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=["forward_position_controller_gripper", "-c", "/controller_manager"],
+    )
     gz_spawn_camera = Node(
         package="ros_gz_sim",
         executable="create",

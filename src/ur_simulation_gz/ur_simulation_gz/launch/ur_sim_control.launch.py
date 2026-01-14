@@ -120,6 +120,12 @@ def launch_setup(context, *args, **kwargs):
         arguments=["joint_state_broadcaster", "--controller-manager", "/controller_manager"],
     )
 
+    gripper_controller_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=["forward_position_controller_gripper", "-c", "/controller_manager"],
+    )
+
     # Delay rviz start after `joint_state_broadcaster`
     delay_rviz_after_joint_state_broadcaster_spawner = RegisterEventHandler(
         event_handler=OnProcessExit(
@@ -168,8 +174,10 @@ def launch_setup(context, *args, **kwargs):
         launch_arguments={
             "gz_args": IfElseSubstitution(
                 gazebo_gui,
-                if_value=[" -r -v 4 ", world_file],
-                else_value=[" -s -r -v 4 ", world_file],
+                if_value=[" -r -v 4 --physics-engine gz-physics-bullet-featherstone-plugin ", world_file],
+                else_value=[" -s -r -v 4 --physics-engine gz-physics-bullet-featherstone-plugin ", world_file],
+                #if_value=[" -r -v 4 ", world_file],
+                #else_value=[" -s -r -v 4 ", world_file],
             )
         }.items(),
     )
@@ -193,6 +201,7 @@ def launch_setup(context, *args, **kwargs):
         gz_spawn_entity,
         gz_launch_description,
         gz_sim_bridge,
+        gripper_controller_spawner,
     ]
 
     return nodes_to_start
@@ -250,7 +259,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "controllers_file",
             default_value=PathJoinSubstitution(
-                [FindPackageShare("ur_simulation_gz"), "config", "ur_controllers.yaml"]
+                [FindPackageShare("ur_simulation_gz"), "config", "ur_controllers_w_gripper.yaml"]
             ),
             description="Absolute path to YAML file with the controllers configuration.",
         )
