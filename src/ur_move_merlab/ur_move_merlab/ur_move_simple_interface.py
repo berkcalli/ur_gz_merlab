@@ -36,7 +36,10 @@
 import time
 
 import rclpy
+from rclpy.node import Node
 from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 
 from builtin_interfaces.msg import Duration
 from action_msgs.msg import GoalStatus
@@ -45,13 +48,22 @@ from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import JointTolerance
 from common_interfaces_merlab.srv import SendJointTrajectory
 from common_interfaces_merlab.srv import SendJointTrajectoryPoint
+from std_srvs.srv import Trigger
 
+from geometry_msgs.msg import Pose
+from tf2_ros import Buffer, TransformListener
+from rclpy.duration import Duration as RclpyDuration
+from moveit_msgs.srv import GetCartesianPath
+from moveit_msgs.action import ExecuteTrajectory
+from moveit_msgs.msg import RobotState, MoveItErrorCodes
+from sensor_msgs.msg import JointState
 
 
 class JTCClient(rclpy.node.Node):
 
     def __init__(self):
         super().__init__("jtc_client")
+        self._cb_group = ReentrantCallbackGroup()
         self.declare_parameter("controller_name", "scaled_joint_trajectory_controller")
         self.declare_parameter(
             "joints",
@@ -71,14 +83,187 @@ class JTCClient(rclpy.node.Node):
         if self.joints is None or len(self.joints) == 0:
             raise Exception('"joints" parameter is required')
 
-        self._action_client = ActionClient(self, FollowJointTrajectory, controller_name)
+        self._action_client = ActionClient(
+            self, FollowJointTrajectory, controller_name, callback_group=self._cb_group
+        )
         self.get_logger().info(f"Waiting for action server on {controller_name}")
         self._action_client.wait_for_server()
         self.get_logger().info(f"Action server is detected")
 
-        self.srv = self.create_service(SendJointTrajectoryPoint, 'move_traj_single_point', self.singlePointTrajectoryCallback)
-        self.srv = self.create_service(SendJointTrajectory, 'move_traj_multi_point', self.multiPointTrajectoryCallback)
+        self.srv = self.create_service(
+            SendJointTrajectoryPoint,
+            'move_traj_single_point',
+            self.singlePointTrajectoryCallback,
+            callback_group=self._cb_group,
+        )
+        self.srv = self.create_service(
+            SendJointTrajectory,
+            'move_traj_multi_point',
+            self.multiPointTrajectoryCallback,
+            callback_group=self._cb_group,
+        )
+        self.srv = self.create_service(
+            Trigger,
+            'trigger_cartesian',
+            self.trajectoryExecutionCallback,
+            callback_group=self._cb_group,
+        )
+
         self.i = 0
+        self._last_joint_state = None
+        self._joint_state_sub = self.create_subscription(
+            JointState, "/joint_states", self._joint_state_cb, 10, callback_group=self._cb_group
+        )
+        self._tf_buffer = Buffer()
+        self._tf_listener = TransformListener(self._tf_buffer, self)
+
+        # For MoveIt Cartesian Path execution
+        self.compute_client = self.create_client(
+            GetCartesianPath, "/compute_cartesian_path", callback_group=self._cb_group
+        )
+        self.execute_action = ActionClient(
+            self, ExecuteTrajectory, "/execute_trajectory", callback_group=self._cb_group
+        )
+        self.get_logger().info("Waiting for /compute_cartesian_path...")
+        self.compute_client.wait_for_service()
+
+        self.get_logger().info("Waiting for /execute_trajectory action...")
+        self.execute_action.wait_for_server()
+
+    def _joint_state_cb(self, msg):
+        if msg.name:
+            self._last_joint_state = msg
+
+    def trajectoryExecutionCallback(self, request, response):
+        self.get_logger().info("Received Cartesian Path service")
+        if self._last_joint_state is None:
+            self.get_logger().error("No /joint_states received yet; cannot compute Cartesian path.")
+            response.success = False
+            response.message = "No /joint_states received yet."
+            return response
+        self.get_logger().info("Requesting Cartesian path...")
+        req = GetCartesianPath.Request()
+
+        # Required fields
+        req.group_name = "ur_manipulator"
+        req.max_step = 0.01
+        req.jump_threshold = 0.0
+        req.avoid_collisions = True
+        req.max_velocity_scaling_factor = 1.0
+        req.max_acceleration_scaling_factor = 1.0
+
+        # Optional: set start state (empty means current state)
+        req.start_state = RobotState()
+        req.start_state.joint_state = self._last_joint_state
+
+        # Define waypoints relative to current tool0 pose to avoid unreachable targets.
+        try:
+            tf = self._tf_buffer.lookup_transform(
+                "base_link", "tool0", rclpy.time.Time(), timeout=RclpyDuration(seconds=1.0)
+            )
+        except Exception as exc:
+            self.get_logger().error(f"TF lookup failed: {exc}")
+            response.success = False
+            response.message = "TF lookup failed for base_link->tool0."
+            return response
+        self.get_logger().info("Current tool0 pose obtained via TF.")
+        w1 = Pose()
+        w1.position.x = tf.transform.translation.x
+        w1.position.y = tf.transform.translation.y
+        w1.position.z = tf.transform.translation.z
+        w1.orientation = tf.transform.rotation
+
+        w2 = Pose()
+        w2.position.x = w1.position.x + 0.1
+        w2.position.y = w1.position.y
+        w2.position.z = w1.position.z
+        w2.orientation = w1.orientation
+
+        req.waypoints = [w1, w2]
+
+        # If needed, set planning frame explicitly
+        req.link_name = "tool0"  # tip link
+        req.header.frame_id = "base_link"
+
+        future = self.compute_client.call_async(req)
+        self.get_logger().info("Waiting for Cartesian path computation...")
+        start = time.monotonic()
+        while rclpy.ok() and not future.done():
+            if time.monotonic() - start > 10.0:
+                self.get_logger().error("Cartesian path service call timed out")
+                response.success = False
+                response.message = "Cartesian path service call timed out."
+                return response
+            time.sleep(0.05)
+        self.get_logger().info("Cartesian path computation finished.")
+        res = future.result()
+
+        if res is None:
+            self.get_logger().error("Cartesian path service call failed")
+            response.success = False
+            response.message = "Cartesian path service call failed."
+            return response
+
+        self.get_logger().info(f"Cartesian path fraction: {res.fraction}")
+
+        if res.fraction < 0.9:
+            self.get_logger().warn("Low path fraction, not executing")
+            response.success = False
+            response.message = f"Low path fraction: {res.fraction:.3f}"
+            return response
+
+        exec_goal = ExecuteTrajectory.Goal()
+        exec_goal.trajectory = res.solution
+        exec_goal.controller_names = ["scaled_joint_trajectory_controller"]
+
+        self.get_logger().info("Sending ExecuteTrajectory goal")
+        exec_future = self.execute_action.send_goal_async(exec_goal)
+        start = time.monotonic()
+        while rclpy.ok() and not exec_future.done():
+            if time.monotonic() - start > 5.0:
+                self.get_logger().error("ExecuteTrajectory goal send timed out")
+                response.success = False
+                response.message = "ExecuteTrajectory goal send timed out."
+                return response
+            time.sleep(0.05)
+        goal_handle = exec_future.result()
+
+        if not goal_handle or not goal_handle.accepted:
+            self.get_logger().error("Execute trajectory action rejected")
+            response.success = False
+            response.message = "Execute trajectory action rejected."
+            return response
+
+        self.get_logger().info("ExecuteTrajectory goal accepted, waiting for result")
+        result_future = goal_handle.get_result_async()
+        start = time.monotonic()
+        while rclpy.ok() and not result_future.done():
+            if time.monotonic() - start > 30.0:
+                self.get_logger().error("ExecuteTrajectory action timed out")
+                response.success = False
+                response.message = "ExecuteTrajectory action timed out."
+                return response
+            time.sleep(0.05)
+        result = result_future.result()
+        if result is None:
+            self.get_logger().error("Execute trajectory action failed")
+            response.success = False
+            response.message = "Execute trajectory action failed."
+        else:
+            error_code = result.result.error_code.val
+            if error_code != MoveItErrorCodes.SUCCESS:
+                self.get_logger().error(
+                    f"ExecuteTrajectory failed, MoveIt error code: {error_code}"
+                )
+                response.success = False
+                response.message = f"ExecuteTrajectory failed, code: {error_code}"
+            else:
+                self.get_logger().info("Execution requested")
+                response.success = True
+                response.message = "Execution requested."
+
+        return response
+
 
     def singlePointTrajectoryCallback(self, request, response):
 
@@ -192,7 +377,9 @@ def main(args=None):
 
     jtc_client = JTCClient()
     try:
-        rclpy.spin(jtc_client)
+        executor = MultiThreadedExecutor()
+        executor.add_node(jtc_client)
+        executor.spin()
     except RuntimeError as err:
         jtc_client.get_logger().error(str(err))
     except SystemExit:
