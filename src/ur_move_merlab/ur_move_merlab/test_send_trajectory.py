@@ -58,7 +58,7 @@ def main():
     rclpy.init()
 
     task_manager = SimpleTaskManager()
-    #future = task_manager.sendTrajSinglePoint([0.0,0.0,0.0,0.0,0.0,0.0])
+    future = task_manager.sendTrajSinglePoint([-1.64,-1.673,-2.98,-1.365,1.603,0.0],time_from_start=6)
     #future2 = task_manager.sendTrajMultiPoint([[0.0,0.0,0.0,0.0,0.0,0.0],[0.5,0.5,0.0,0.0,0.0,0.0],[0.0,0.0,0.0,0.0,0.0,0.0]],time_from_start=[3,6,9])
     #future2 = task_manager.sendTrajMultiPoint([[1.0,0.0,0.0,0.0,0.0,0.0],[0.0,0.0,0.0,0.0,0.0,0.0],[0.0,-0.5,0.0,0.0,0.0,0.0]],time_from_start=[3,6,9])
     w = Pose()
@@ -69,7 +69,7 @@ def main():
     w.orientation.y = 0.624
     w.orientation.z = -0.241
     w.orientation.w = 0.665
-    future2 = task_manager.sendPose(w)
+    #future2 = task_manager.sendPose(w)
     rclpy.spin_once(task_manager)
     #if future.done():
     #   #Get response
@@ -79,9 +79,9 @@ def main():
 
 
 
-    if future2.done():
+    if future.done():
        #Get response
-        response2 = future2.result()
+        response2 = future.result()
         if response2.success == True:
             print('Successful operation for multi point traj')
 
