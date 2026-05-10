@@ -22,7 +22,7 @@ def launch_setup(context, *args, **kwargs):
             "/home/bcalli/datasets/ycb-models/002_master_chef_can/master_chef_can.sdf",
             "-name",
             "target_object",
-            "-x", "0.6",
+            "-x", "0.45",
             "-y", "0.0",
             "-z", "1.0",
             "-allow_renaming",
@@ -39,7 +39,7 @@ def launch_setup(context, *args, **kwargs):
             "/home/bcalli/datasets/gazebo_objects/FoodCourtTable1/model.sdf",
             "-name",
             "table",
-            "-x", "0.6",
+            "-x", "0.45",
             "-y", "0.0",
             "-z", "0.0",
             "-allow_renaming",
@@ -61,9 +61,9 @@ def launch_setup(context, *args, **kwargs):
             [FindPackageShare("ur_simulation_gz"), "/urdf/camera_rgbd.urdf"],
             "-name",
             "camera_sensor",
-            "-x", "0.5",
+            "-x", "0.45",
             "-y", "0.0",
-            "-z", "1.3",
+            "-z", "1.8",
             "-allow_renaming",
             "true", 
         ],)
@@ -85,12 +85,39 @@ def launch_setup(context, *args, **kwargs):
         output="screen",
     )
 
+    gz_sim_bridge_camera_points = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        arguments=[
+            "/camera/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked",
+        ],
+        output="screen",
+    )
+
+    camera_tf_publisher = Node(
+        package="tf2_ros",
+        executable="static_transform_publisher",
+        arguments=[
+            "--x", "0.45",
+            "--y", "0.0",
+            "--z", "1.1",
+            "--roll", "-1.57079632679",
+            "--pitch", "1.57079632679",
+            "--yaw", "-1.57079632679",
+            "--frame-id", "base_link",
+            "--child-frame-id", "camera_sensor/camera_link/camera",
+        ],
+        output="screen",
+    )
+
     nodes_to_start = [
         gz_spawn_object,
         gz_spawn_table,
         gz_spawn_camera,
         gz_sim_bridge_camera_rgb_image,
         gz_sim_bridge_camera_depth_image,
+        gz_sim_bridge_camera_points,
+        camera_tf_publisher,
     ]
     return nodes_to_start
 

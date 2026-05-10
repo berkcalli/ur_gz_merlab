@@ -25,7 +25,8 @@ setup(
     entry_points={
         'console_scripts': [
             'ur_move_simple_interface = ur_move_merlab.ur_move_simple_interface:main',
-            'test_send_trajectory = ur_move_merlab.test_send_trajectory:main'
+            'test_send_trajectory = ur_move_merlab.test_send_trajectory:main',
+            'get_object_pose = ur_move_merlab.get_object_pose:main',
         ],
     },
 )
