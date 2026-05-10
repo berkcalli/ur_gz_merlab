@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'ur_move_merlab'
@@ -10,6 +12,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -25,7 +28,9 @@ setup(
     entry_points={
         'console_scripts': [
             'ur_move_simple_interface = ur_move_merlab.ur_move_simple_interface:main',
-            'test_send_trajectory = ur_move_merlab.test_send_trajectory:main',
+            'pick_and_lift_test = ur_move_merlab.pick_and_lift_test:main',
+            'pick_and_lift_simple_grasping = ur_move_merlab.pick_and_lift_simple_grasping:main',
+            'pick_and_lift_pc_processing = ur_move_merlab.pick_and_lift_pc_processing:main',
             'get_object_pose = ur_move_merlab.get_object_pose:main',
         ],
     },
