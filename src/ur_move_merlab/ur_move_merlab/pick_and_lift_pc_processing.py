@@ -6,6 +6,7 @@ from collections import deque
 import cv2
 import numpy as np
 import rclpy
+from geometry_msgs.msg import Pose
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import HistoryPolicy
 from rclpy.qos import QoSProfile
@@ -14,12 +15,14 @@ from rclpy.time import Time
 from sensor_msgs.msg import Image
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
+from std_msgs.msg import Float64MultiArray
 from tf2_ros import TransformException
 
-from ur_move_merlab.pick_and_lift_simple_grasping import execute_grasp_and_lift
 from ur_move_merlab.pick_and_lift_simple_grasping import move_to_initial_configuration
 from ur_move_merlab.pick_and_lift_test import SimpleTaskManager
 from ur_move_merlab.pick_and_lift_test import normalize_quaternion
+from ur_move_merlab.pick_and_lift_test import set_top_down_gripper_orientation
+from ur_move_merlab.pick_and_lift_test import wait_for_success
 
 
 class PointCloudProcessingTaskManager(SimpleTaskManager):
@@ -42,6 +45,17 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.declare_parameter("display_grasp_wait_sec", 3.0)
         self.declare_parameter("display_window_name", "pc_processing_grasp")
         self.declare_parameter("use_detected_grasp_orientation", True)
+        self.declare_parameter("gripper_open_position", 0.0)
+        self.declare_parameter("gripper_open_wait_sec", 1.5)
+        self.declare_parameter("place_x", 0.45)
+        self.declare_parameter("place_y", -0.38)
+        self.declare_parameter("place_z", 0.85)
+        self.declare_parameter("place_transfer_z", 1.05)
+        self.declare_parameter("max_objects", 10)
+        self.declare_parameter("table_min_x", 0.15)
+        self.declare_parameter("table_max_x", 0.75)
+        self.declare_parameter("table_min_y", -0.35)
+        self.declare_parameter("table_max_y", 0.35)
 
         self.point_cloud_topic = self.get_parameter("point_cloud_topic").value
         self.image_topic = self.get_parameter("image_topic").value
@@ -62,6 +76,17 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.use_detected_grasp_orientation = self.get_parameter(
             "use_detected_grasp_orientation"
         ).value
+        self.gripper_open_position = self.get_parameter("gripper_open_position").value
+        self.gripper_open_wait_sec = self.get_parameter("gripper_open_wait_sec").value
+        self.place_x = self.get_parameter("place_x").value
+        self.place_y = self.get_parameter("place_y").value
+        self.place_z = self.get_parameter("place_z").value
+        self.place_transfer_z = self.get_parameter("place_transfer_z").value
+        self.max_objects = self.get_parameter("max_objects").value
+        self.table_min_x = self.get_parameter("table_min_x").value
+        self.table_max_x = self.get_parameter("table_max_x").value
+        self.table_min_y = self.get_parameter("table_min_y").value
+        self.table_max_y = self.get_parameter("table_max_y").value
         self.latest_cloud = None
         self.latest_image = None
         self.unsupported_image_encodings = set()
@@ -89,6 +114,9 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
     def point_cloud_callback(self, msg):
         self.latest_cloud = msg
 
+    def clear_latest_cloud(self):
+        self.latest_cloud = None
+
     def image_callback(self, msg):
         image = image_msg_to_bgr(msg, self.unsupported_image_encodings)
         if image is not None:
@@ -105,19 +133,19 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
             rclpy.spin_once(self, timeout_sec=0.1)
         return self.latest_cloud
 
-    def find_best_grasp_pose(self):
+    def find_grasp_candidates(self):
         cloud = self.wait_for_cloud()
         if cloud is None:
-            return None
+            return []
 
         points, pixels = point_cloud_to_xyz_uv_array(cloud)
         if points.shape[0] < self.min_cluster_points:
             self.get_logger().error(f"Point cloud has too few finite points: {points.shape[0]}")
-            return None
+            return []
 
         points = self.transform_points(points, cloud.header.frame_id)
         if points is None:
-            return None
+            return []
 
         points, pixels = voxel_downsample(points, self.voxel_leaf_size, pixels)
         plane = fit_major_plane(
@@ -127,7 +155,7 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         )
         if plane is None:
             self.get_logger().error("Could not identify a dominant plane")
-            return None
+            return []
 
         normal, offset, inlier_count = plane
         if np.dot(normal, np.array([0.0, 0.0, 1.0])) < 0.0:
@@ -139,6 +167,13 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
             (signed_distances > self.object_min_height)
             & (signed_distances < self.object_max_height)
         )
+        table_mask = (
+            (points[:, 0] >= self.table_min_x)
+            & (points[:, 0] <= self.table_max_x)
+            & (points[:, 1] >= self.table_min_y)
+            & (points[:, 1] <= self.table_max_y)
+        )
+        object_mask = object_mask & table_mask
         object_points = points[object_mask]
         object_heights = signed_distances[object_mask]
         object_pixels = pixels[object_mask]
@@ -147,7 +182,7 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
                 "No object points found above the dominant plane "
                 f"(plane inliers={inlier_count})"
             )
-            return None
+            return []
 
         clusters = cluster_points_xy(
             object_points,
@@ -157,7 +192,7 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         )
         if not clusters:
             self.get_logger().error("No object clusters found on the dominant plane")
-            return None
+            return []
 
         grasp_candidates = []
         for cluster_indices in clusters:
@@ -178,13 +213,23 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
 
         if not grasp_candidates:
             self.get_logger().error("No cluster had enough top-surface points for PCA")
-            return None
+            return []
 
         grasp_candidates.sort(key=lambda candidate: candidate["score"], reverse=True)
+        self.get_logger().info(
+            f"Detected {len(grasp_candidates)} graspable object candidates "
+            f"from {len(clusters)} clusters"
+        )
+        return grasp_candidates
+
+    def find_best_grasp_pose(self):
+        grasp_candidates = self.find_grasp_candidates()
+        if not grasp_candidates:
+            return None
+
         best = grasp_candidates[0]
         self.get_logger().info(
             "Selected PC grasp: "
-            f"objects={len(clusters)}, plane_inliers={inlier_count}, "
             f"top_points={best['top_point_count']}, "
             f"center=({best['pose'].pose.position.x:.3f}, "
             f"{best['pose'].pose.position.y:.3f}, "
@@ -194,6 +239,18 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         )
         self.display_detected_grasp(best)
         return best["pose"]
+
+    def openGripper(self):
+        msg = self.make_gripper_command(self.gripper_open_position)
+        self.gripper_command_pub.publish(msg)
+        self.get_logger().info(
+            f"Opening gripper: robotiq_finger_joint={self.gripper_open_position:.3f}"
+        )
+
+    def make_gripper_command(self, position):
+        msg = Float64MultiArray()
+        msg.data = [position]
+        return msg
 
     def display_detected_grasp(self, candidate):
         if not self.display_grasp:
@@ -524,6 +581,138 @@ def draw_grasp_rectangle(image, top_pixels):
     )
 
 
+def execute_grasp_place_and_release(task_manager, grasp_pose):
+    target_pose = copy_pose(grasp_pose.pose)
+    target_pose.position.z += task_manager.grasp_approach_offset_z
+    if not task_manager.use_detected_grasp_orientation:
+        set_top_down_gripper_orientation(target_pose)
+
+    task_manager.get_logger().info(
+        f"Moving to grasp pose in {task_manager.target_frame}: "
+        f"x={target_pose.position.x:.3f}, "
+        f"y={target_pose.position.y:.3f}, "
+        f"z={target_pose.position.z:.3f}"
+    )
+    future = task_manager.sendPose(target_pose)
+    if not wait_for_success(task_manager, future, "Cartesian grasp pose request"):
+        return False
+
+    task_manager.closeGripper()
+    wait_with_spin(task_manager, task_manager.gripper_close_wait_sec)
+
+    lift_pose = copy_pose(target_pose)
+    lift_pose.position.z += task_manager.lift_height
+    task_manager.get_logger().info(
+        f"Lifting object to z={lift_pose.position.z:.3f}"
+    )
+    future = task_manager.sendPose(lift_pose)
+    if not wait_for_success(task_manager, future, "Lift pose request"):
+        return False
+
+    transfer_z = max(
+        task_manager.place_transfer_z,
+        lift_pose.position.z,
+        task_manager.place_z,
+    )
+    transfer_lift_pose = copy_pose(lift_pose)
+    transfer_lift_pose.position.z = transfer_z
+    if not send_cartesian_pose_step(
+        task_manager,
+        transfer_lift_pose,
+        "Transfer lift pose request",
+    ):
+        return False
+
+    transfer_place_pose = copy_pose(transfer_lift_pose)
+    transfer_place_pose.position.x = task_manager.place_x
+    transfer_place_pose.position.y = task_manager.place_y
+    task_manager.get_logger().info(
+        f"Moving object above outside-table release area in {task_manager.target_frame}: "
+        f"x={transfer_place_pose.position.x:.3f}, "
+        f"y={transfer_place_pose.position.y:.3f}, "
+        f"z={transfer_place_pose.position.z:.3f}"
+    )
+    if not send_cartesian_pose_step(
+        task_manager,
+        transfer_place_pose,
+        "Transfer place pose request",
+    ):
+        return False
+
+    place_pose = copy_pose(transfer_place_pose)
+    place_pose.position.z = task_manager.place_z
+    task_manager.get_logger().info(
+        f"Descending to outside-table release pose in {task_manager.target_frame}: "
+        f"x={place_pose.position.x:.3f}, "
+        f"y={place_pose.position.y:.3f}, "
+        f"z={place_pose.position.z:.3f}"
+    )
+    if not send_cartesian_pose_step(task_manager, place_pose, "Place descend request"):
+        task_manager.get_logger().warn(
+            "Could not descend to release height; releasing at transfer height instead"
+        )
+
+    task_manager.openGripper()
+    wait_with_spin(task_manager, task_manager.gripper_open_wait_sec)
+    return True
+
+
+def send_cartesian_pose_step(task_manager, pose, label):
+    future = task_manager.sendPose(pose)
+    return wait_for_success(task_manager, future, label)
+
+
+def copy_pose(source):
+    pose = Pose()
+    pose.position.x = source.position.x
+    pose.position.y = source.position.y
+    pose.position.z = source.position.z
+    pose.orientation.x = source.orientation.x
+    pose.orientation.y = source.orientation.y
+    pose.orientation.z = source.orientation.z
+    pose.orientation.w = source.orientation.w
+    return pose
+
+
+def wait_with_spin(node, wait_sec):
+    end_time = time.monotonic() + wait_sec
+    while rclpy.ok() and time.monotonic() < end_time:
+        rclpy.spin_once(node, timeout_sec=0.1)
+
+
+def pick_place_all_objects(task_manager):
+    completed = 0
+    task_manager.openGripper()
+    wait_with_spin(task_manager, task_manager.gripper_open_wait_sec)
+
+    while rclpy.ok() and completed < task_manager.max_objects:
+        task_manager.clear_latest_cloud()
+        grasp_pose = task_manager.find_best_grasp_pose()
+        if grasp_pose is None:
+            task_manager.get_logger().info(
+                f"No remaining grasp candidates on the table; completed {completed} objects"
+            )
+            return completed
+
+        if not execute_grasp_place_and_release(task_manager, grasp_pose):
+            task_manager.get_logger().error("Pick-place cycle failed")
+            return completed
+
+        completed += 1
+        task_manager.get_logger().info(
+            f"Completed pick-place cycle {completed}; returning to initial configuration"
+        )
+        if not move_to_initial_configuration(task_manager):
+            task_manager.get_logger().error("Failed to return to initial configuration")
+            return completed
+
+    if completed >= task_manager.max_objects:
+        task_manager.get_logger().warn(
+            f"Reached max_objects={task_manager.max_objects}; stopping pick-place loop"
+        )
+    return completed
+
+
 def project_onto_plane(vector, normal):
     projected = vector - np.dot(vector, normal) * normal
     norm = np.linalg.norm(projected)
@@ -588,10 +777,7 @@ def main(args=None):
     task_manager = PointCloudProcessingTaskManager()
 
     if move_to_initial_configuration(task_manager):
-        grasp_pose = task_manager.find_best_grasp_pose()
-        if grasp_pose is not None:
-            task_manager.display_grasp = False
-            execute_grasp_and_lift(task_manager, grasp_pose)
+        pick_place_all_objects(task_manager)
 
     cv2.destroyAllWindows()
     task_manager.destroy_node()

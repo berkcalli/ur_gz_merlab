@@ -18,6 +18,15 @@ def generate_launch_description():
     lift_height = LaunchConfiguration("lift_height")
     display_grasp = LaunchConfiguration("display_grasp")
     display_grasp_wait_sec = LaunchConfiguration("display_grasp_wait_sec")
+    place_x = LaunchConfiguration("place_x")
+    place_y = LaunchConfiguration("place_y")
+    place_z = LaunchConfiguration("place_z")
+    place_transfer_z = LaunchConfiguration("place_transfer_z")
+    max_objects = LaunchConfiguration("max_objects")
+    table_min_x = LaunchConfiguration("table_min_x")
+    table_max_x = LaunchConfiguration("table_max_x")
+    table_min_y = LaunchConfiguration("table_min_y")
+    table_max_y = LaunchConfiguration("table_max_y")
     voxel_leaf_size = LaunchConfiguration("voxel_leaf_size")
     plane_distance_threshold = LaunchConfiguration("plane_distance_threshold")
     object_min_height = LaunchConfiguration("object_min_height")
@@ -63,6 +72,15 @@ def generate_launch_description():
                         "lift_height": lift_height,
                         "display_grasp": display_grasp,
                         "display_grasp_wait_sec": display_grasp_wait_sec,
+                        "place_x": place_x,
+                        "place_y": place_y,
+                        "place_z": place_z,
+                        "place_transfer_z": place_transfer_z,
+                        "max_objects": max_objects,
+                        "table_min_x": table_min_x,
+                        "table_max_x": table_max_x,
+                        "table_min_y": table_min_y,
+                        "table_max_y": table_max_y,
                         "voxel_leaf_size": voxel_leaf_size,
                         "plane_distance_threshold": plane_distance_threshold,
                         "object_min_height": object_min_height,
@@ -116,6 +134,51 @@ def generate_launch_description():
                 "display_grasp_wait_sec",
                 default_value="3.0",
                 description="Seconds to show the detected grasp image before moving.",
+            ),
+            DeclareLaunchArgument(
+                "place_x",
+                default_value="0.45",
+                description="Target x position for releasing objects outside the table.",
+            ),
+            DeclareLaunchArgument(
+                "place_y",
+                default_value="-0.38",
+                description="Target y position for releasing objects outside the table.",
+            ),
+            DeclareLaunchArgument(
+                "place_z",
+                default_value="0.85",
+                description="Target z position for releasing objects outside the table.",
+            ),
+            DeclareLaunchArgument(
+                "place_transfer_z",
+                default_value="1.05",
+                description="High-clearance z position used while carrying objects outside the table.",
+            ),
+            DeclareLaunchArgument(
+                "max_objects",
+                default_value="10",
+                description="Maximum pick-place cycles before stopping.",
+            ),
+            DeclareLaunchArgument(
+                "table_min_x",
+                default_value="0.15",
+                description="Minimum x bound for objects considered to be on the table.",
+            ),
+            DeclareLaunchArgument(
+                "table_max_x",
+                default_value="0.75",
+                description="Maximum x bound for objects considered to be on the table.",
+            ),
+            DeclareLaunchArgument(
+                "table_min_y",
+                default_value="-0.35",
+                description="Minimum y bound for objects considered to be on the table.",
+            ),
+            DeclareLaunchArgument(
+                "table_max_y",
+                default_value="0.35",
+                description="Maximum y bound for objects considered to be on the table.",
             ),
             DeclareLaunchArgument(
                 "voxel_leaf_size",
