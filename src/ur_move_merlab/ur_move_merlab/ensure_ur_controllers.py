@@ -1,6 +1,7 @@
 import time
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from controller_manager_msgs.srv import ConfigureController
 from controller_manager_msgs.srv import ListControllers
 from controller_manager_msgs.srv import LoadController
@@ -176,11 +177,12 @@ def main(args=None):
             end_time = time.monotonic() + node.retry_period_sec
             while rclpy.ok() and time.monotonic() < end_time:
                 rclpy.spin_once(node, timeout_sec=0.1)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

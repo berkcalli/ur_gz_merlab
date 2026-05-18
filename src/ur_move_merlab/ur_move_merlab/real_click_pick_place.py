@@ -1,10 +1,12 @@
+import ast
 import math
 import time
 
 import rclpy
-from geometry_msgs.msg import PointStamped, PoseStamped
+from controller_manager_msgs.srv import ListControllers
+from geometry_msgs.msg import PointStamped, Pose, PoseStamped
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy
 from rclpy.qos import HistoryPolicy
@@ -18,7 +20,11 @@ from tf2_ros import TransformListener
 from rclpy.action import ActionClient
 from control_msgs.action import GripperCommand
 from sensor_msgs.msg import JointState
-from moveit_msgs.msg import CollisionObject, MoveItErrorCodes
+from moveit_msgs.action import MoveGroup
+from moveit_msgs.msg import Constraints
+from moveit_msgs.msg import MoveItErrorCodes
+from moveit_msgs.msg import OrientationConstraint
+from moveit_msgs.msg import PositionConstraint
 from moveit_msgs.srv import GetCartesianPath
 from moveit_msgs.action import ExecuteTrajectory
 from shape_msgs.msg import SolidPrimitive
@@ -46,6 +52,30 @@ def quaternion_from_euler(roll, pitch, yaw):
     )
 
 
+def quaternion_from_rotvec(rx, ry, rz):
+    angle = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if angle < 1e-12:
+        return 0.0, 0.0, 0.0, 1.0
+
+    scale = math.sin(angle * 0.5) / angle
+    return (
+        rx * scale,
+        ry * scale,
+        rz * scale,
+        math.cos(angle * 0.5),
+    )
+
+
+def float_list_from_parameter(value, parameter_name):
+    if isinstance(value, str):
+        value = ast.literal_eval(value)
+
+    try:
+        return [float(item) for item in value]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{parameter_name} must be a numeric list") from exc
+
+
 class RealClickPickPlace(Node):
     def __init__(self):
         super().__init__("real_click_pick_place")
@@ -60,6 +90,19 @@ class RealClickPickPlace(Node):
         self.declare_parameter("tcp_pose_timeout_sec", 5.0)
         self.declare_parameter("execute_motion", False)
         self.declare_parameter("run_once", True)
+        self.declare_parameter("move_to_initial_pose_on_startup", True)
+        self.declare_parameter(
+            "initial_pose_xyzrpy",
+            [-0.591, -0.011, 0.211, 0.0047, 0.9994, -0.0299, 0.0148],
+        )
+        self.declare_parameter("initial_pose_frame", "base")
+        self.declare_parameter("initial_pose_rotation_format", "xyzw")
+        self.declare_parameter("initial_pose_delay_sec", 2.0)
+        self.declare_parameter("initial_pose_ready_timeout_sec", 60.0)
+        self.declare_parameter("initial_pose_position_tolerance", 0.005)
+        self.declare_parameter("initial_pose_orientation_tolerance", 0.05)
+        self.declare_parameter("move_group_action_name", "/move_action")
+        self.declare_parameter("controller_manager", "/controller_manager")
         self.declare_parameter("tcp_xyzrpy", [0.0, 0.0, 0.12, 0.0, 0.0, 0.0])
         self.declare_parameter("payload_mass", 0.5)
         self.declare_parameter("payload_cog", [0.0, 0.0, 0.0])
@@ -68,7 +111,7 @@ class RealClickPickPlace(Node):
         self.declare_parameter("lift_distance_z", 0.10)
         self.declare_parameter("place_translation", [0.15, 0.0, 0.0])
         self.declare_parameter("enforce_workspace_bounds", True)
-        self.declare_parameter("controller_name", "joint_trajectory_controller")
+        self.declare_parameter("controller_name", "scaled_joint_trajectory_controller")
         self.declare_parameter("move_acc", 0.2)
         self.declare_parameter("move_vel", 0.03)
         self.declare_parameter("tool_orientation_rpy", [0.041, -3.19, -0.113])
@@ -100,6 +143,31 @@ class RealClickPickPlace(Node):
         self.tcp_pose_timeout_sec = float(self.get_parameter("tcp_pose_timeout_sec").value)
         self.execute_motion = self.get_parameter("execute_motion").value
         self.run_once = self.get_parameter("run_once").value
+        self.move_to_initial_pose_on_startup = self.get_parameter(
+            "move_to_initial_pose_on_startup"
+        ).value
+        self.initial_pose_xyzrpy = float_list_from_parameter(
+            self.get_parameter("initial_pose_xyzrpy").value,
+            "initial_pose_xyzrpy",
+        )
+        self.initial_pose_rotation_format = (
+            self.get_parameter("initial_pose_rotation_format").value
+        )
+        self.initial_pose_frame = self.get_parameter("initial_pose_frame").value
+        self.initial_pose_delay_sec = float(
+            self.get_parameter("initial_pose_delay_sec").value
+        )
+        self.initial_pose_ready_timeout_sec = float(
+            self.get_parameter("initial_pose_ready_timeout_sec").value
+        )
+        self.initial_pose_position_tolerance = float(
+            self.get_parameter("initial_pose_position_tolerance").value
+        )
+        self.initial_pose_orientation_tolerance = float(
+            self.get_parameter("initial_pose_orientation_tolerance").value
+        )
+        self.move_group_action_name = self.get_parameter("move_group_action_name").value
+        self.controller_manager = self.get_parameter("controller_manager").value
         self.tcp_xyzrpy = list(self.get_parameter("tcp_xyzrpy").value)
         self.payload_mass = self.get_parameter("payload_mass").value
         self.payload_cog = list(self.get_parameter("payload_cog").value)
@@ -140,9 +208,21 @@ class RealClickPickPlace(Node):
             "/execute_trajectory",
             callback_group=self._cb_group,
         )
+        self.move_group_action = ActionClient(
+            self,
+            MoveGroup,
+            self.move_group_action_name,
+            callback_group=self._cb_group,
+        )
+        self.list_controllers_client = self.create_client(
+            ListControllers,
+            f"{self.controller_manager}/list_controllers",
+            callback_group=self._cb_group,
+        )
         self.get_logger().warn("Waiting for MoveIt service/action interfaces")
         self.compute_cartesian_path_client.wait_for_service(timeout_sec=10.0)
         self.execute_trajectory_action.wait_for_server(timeout_sec=10.0)
+        self.move_group_action.wait_for_server(timeout_sec=10.0)
         self.get_logger().warn("MoveIt interfaces are available")
         # Gripper action client
         self.gripper_client = ActionClient(
@@ -186,6 +266,20 @@ class RealClickPickPlace(Node):
 
         self.get_logger().info(f"Waiting for clicked points on {self.sample_point_topic}")
         self.get_logger().info(f"Transforming clicked points into {self.target_frame}")
+        self.initial_pose_timer = None
+        if self.move_to_initial_pose_on_startup:
+            self.initial_pose_timer = self.create_timer(
+                self.initial_pose_delay_sec,
+                self.initial_pose_timer_callback,
+                callback_group=self._cb_group,
+            )
+            self.get_logger().info(
+                "Initial pose move scheduled: "
+                f"pose={self.initial_pose_xyzrpy}, "
+                f"frame={self.initial_pose_frame}, "
+                f"rotation_format={self.initial_pose_rotation_format}, "
+                f"delay={self.initial_pose_delay_sec:.1f} sec"
+            )
         if self.use_robot_pose_for_camera:
             self.get_logger().info(
                 "Using UR TCP pose topic "
@@ -205,6 +299,138 @@ class RealClickPickPlace(Node):
             self.get_logger().warn(
                 "use_gripper is false; arm motion will run without opening/closing the gripper"
             )
+
+    def initial_pose_timer_callback(self):
+        if self.initial_pose_timer is not None:
+            self.initial_pose_timer.cancel()
+
+        if self.executing:
+            self.get_logger().warn("Skipping initial pose move because another motion is active")
+            return
+
+        self.executing = True
+        try:
+            self.move_to_initial_pose()
+        finally:
+            self.executing = False
+
+    def move_to_initial_pose(self):
+        if self.initial_pose_rotation_format == "xyzw":
+            expected_values = 7
+            expected_description = "[x, y, z, qx, qy, qz, qw]"
+        else:
+            expected_values = 6
+            expected_description = "[x, y, z, rx, ry, rz]"
+
+        if len(self.initial_pose_xyzrpy) != expected_values:
+            self.get_logger().error(
+                f"initial_pose_xyzrpy must have {expected_values} values: "
+                f"{expected_description}"
+            )
+            return False
+
+        x, y, z = self.initial_pose_xyzrpy[:3]
+        rotation_values = self.initial_pose_xyzrpy[3:]
+        if self.initial_pose_rotation_format == "xyzw":
+            q = tuple(rotation_values)
+        elif self.initial_pose_rotation_format == "rotvec":
+            rx, ry, rz = rotation_values
+            q = quaternion_from_rotvec(rx, ry, rz)
+        elif self.initial_pose_rotation_format == "rpy":
+            rx, ry, rz = rotation_values
+            q = quaternion_from_euler(rx, ry, rz)
+        else:
+            self.get_logger().error(
+                "initial_pose_rotation_format must be 'xyzw', 'rotvec', or 'rpy'"
+            )
+            return False
+
+        initial_pose = PoseStamped()
+        initial_pose.header.frame_id = self.initial_pose_frame
+        initial_pose.pose.position.x = float(x)
+        initial_pose.pose.position.y = float(y)
+        initial_pose.pose.position.z = float(z)
+        initial_pose.pose.orientation.x = q[0]
+        initial_pose.pose.orientation.y = q[1]
+        initial_pose.pose.orientation.z = q[2]
+        initial_pose.pose.orientation.w = q[3]
+
+        self.get_logger().info(
+            "Moving to initial pose: "
+            f"frame={initial_pose.header.frame_id}, "
+            f"xyz=({x:.3f}, {y:.3f}, {z:.3f}), "
+            f"rotation={tuple(round(value, 4) for value in rotation_values)}, "
+            f"rotation_format={self.initial_pose_rotation_format}"
+        )
+
+        if not self.execute_motion:
+            self.get_logger().warn(
+                "execute_motion is false; initial pose move was logged but not executed"
+            )
+            return False
+
+        self.log_current_end_effector_pose("before initial pose move")
+
+        if not self.wait_for_motion_ready(self.initial_pose_ready_timeout_sec):
+            self.get_logger().error("Motion stack is not ready for initial pose move")
+            return False
+
+        if not self._plan_and_execute_pose_goal(initial_pose):
+            self.get_logger().error("Failed to move to initial pose")
+            return False
+
+        self.get_logger().info("Initial pose move completed")
+        return True
+
+    def log_current_end_effector_pose(self, context):
+        tcp_pose = self.wait_for_tcp_pose()
+        if tcp_pose is None:
+            self.get_logger().warn(f"No end-effector pose available {context}")
+            return
+
+        position = tcp_pose.pose.position
+        orientation = tcp_pose.pose.orientation
+        self.get_logger().info(
+            f"End-effector pose {context}: "
+            f"frame={tcp_pose.header.frame_id}, "
+            f"position=({position.x:.3f}, {position.y:.3f}, {position.z:.3f}), "
+            f"orientation_xyzw=({orientation.x:.4f}, {orientation.y:.4f}, "
+            f"{orientation.z:.4f}, {orientation.w:.4f})"
+        )
+
+    def wait_for_motion_ready(self, timeout_sec):
+        deadline = time.monotonic() + timeout_sec
+        while rclpy.ok() and time.monotonic() < deadline:
+            if self._last_joint_state is None:
+                time.sleep(0.2)
+                continue
+
+            if self.is_controller_active(self.controller_name, timeout_sec=1.0):
+                return True
+
+            self.get_logger().warn(
+                f"Waiting for controller {self.controller_name} to become active"
+            )
+            time.sleep(1.0)
+
+        return False
+
+    def is_controller_active(self, controller_name, timeout_sec=1.0):
+        if not self.list_controllers_client.wait_for_service(timeout_sec=timeout_sec):
+            return False
+
+        future = self.list_controllers_client.call_async(ListControllers.Request())
+        deadline = time.monotonic() + timeout_sec
+        while rclpy.ok() and not future.done() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        if not future.done() or future.result() is None:
+            return False
+
+        for controller in future.result().controller:
+            if controller.name == controller_name:
+                return controller.state == "active"
+        return False
 
     def wait_for_robot_tf(self):
         deadline = time.monotonic() + self.robot_tf_ready_timeout_sec
@@ -543,6 +769,89 @@ class RealClickPickPlace(Node):
         self.get_logger().info("Cartesian path execution completed")
         return True
 
+    def _plan_and_execute_pose_goal(self, target_pose: PoseStamped) -> bool:
+        goal_constraints = Constraints()
+        goal_constraints.name = "initial_pose_goal"
+
+        position_region = SolidPrimitive()
+        position_region.type = SolidPrimitive.SPHERE
+        position_region.dimensions = [self.initial_pose_position_tolerance]
+
+        position_region_pose = Pose()
+        position_region_pose.position = target_pose.pose.position
+        position_region_pose.orientation.w = 1.0
+
+        position_constraint = PositionConstraint()
+        position_constraint.header = target_pose.header
+        position_constraint.link_name = "tool0"
+        position_constraint.constraint_region.primitives = [position_region]
+        position_constraint.constraint_region.primitive_poses = [position_region_pose]
+        position_constraint.weight = 1.0
+
+        orientation_constraint = OrientationConstraint()
+        orientation_constraint.header = target_pose.header
+        orientation_constraint.link_name = "tool0"
+        orientation_constraint.orientation = target_pose.pose.orientation
+        orientation_constraint.absolute_x_axis_tolerance = self.initial_pose_orientation_tolerance
+        orientation_constraint.absolute_y_axis_tolerance = self.initial_pose_orientation_tolerance
+        orientation_constraint.absolute_z_axis_tolerance = self.initial_pose_orientation_tolerance
+        orientation_constraint.parameterization = OrientationConstraint.ROTATION_VECTOR
+        orientation_constraint.weight = 1.0
+
+        goal_constraints.position_constraints = [position_constraint]
+        goal_constraints.orientation_constraints = [orientation_constraint]
+
+        goal = MoveGroup.Goal()
+        goal.request.group_name = "ur_manipulator"
+        goal.request.num_planning_attempts = 5
+        goal.request.allowed_planning_time = 10.0
+        goal.request.max_velocity_scaling_factor = self.move_vel
+        goal.request.max_acceleration_scaling_factor = self.move_acc
+        goal.request.start_state.is_diff = True
+        goal.request.goal_constraints = [goal_constraints]
+        goal.planning_options.plan_only = False
+        goal.planning_options.replan = True
+        goal.planning_options.replan_attempts = 3
+        goal.planning_options.replan_delay = 0.5
+
+        self.get_logger().info("Requesting MoveGroup plan and execution for initial pose")
+        goal_future = self.move_group_action.send_goal_async(goal)
+        start = time.monotonic()
+        while rclpy.ok() and not goal_future.done():
+            if time.monotonic() - start > 10.0:
+                self.get_logger().error("MoveGroup goal send timed out")
+                return False
+            time.sleep(0.05)
+
+        goal_handle = goal_future.result()
+        if goal_handle is None or not goal_handle.accepted:
+            self.get_logger().error("MoveGroup goal rejected")
+            return False
+
+        result_future = goal_handle.get_result_async()
+        start = time.monotonic()
+        while rclpy.ok() and not result_future.done():
+            if time.monotonic() - start > 60.0:
+                self.get_logger().error("MoveGroup execution timed out")
+                return False
+            time.sleep(0.05)
+
+        result = result_future.result()
+        if result is None:
+            self.get_logger().error("MoveGroup result is None")
+            return False
+
+        error_code = result.result.error_code.val
+        if error_code != MoveItErrorCodes.SUCCESS:
+            self.get_logger().error(
+                f"MoveGroup failed, MoveIt error code: {error_code}; "
+                f"message: {result.result.error_code.message}"
+            )
+            return False
+
+        self.get_logger().info("MoveGroup pose goal execution completed")
+        return True
+
     def execute_pick_place(self, point):
         self.get_logger().info(
                 "Pick and place started"
@@ -633,17 +942,20 @@ class RealClickPickPlace(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = RealClickPickPlace()
+    node = None
     executor = MultiThreadedExecutor()
-    executor.add_node(node)
     try:
+        node = RealClickPickPlace()
+        executor.add_node(node)
         executor.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         executor.shutdown()
-        node.destroy_node()
-        rclpy.shutdown()
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

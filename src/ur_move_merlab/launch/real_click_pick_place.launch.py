@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
 from launch.substitutions import (
@@ -16,9 +16,18 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     robot_ip = LaunchConfiguration("robot_ip")
     ur_type = LaunchConfiguration("ur_type")
+    joint_limit_params_file = LaunchConfiguration("joint_limit_params_file")
     headless_mode = LaunchConfiguration("headless_mode")
     use_mock_hardware = LaunchConfiguration("use_mock_hardware")
+    reverse_ip = LaunchConfiguration("reverse_ip")
     controller_spawner_timeout = LaunchConfiguration("controller_spawner_timeout")
+    launch_rviz = LaunchConfiguration("launch_rviz")
+    warehouse_sqlite_path = LaunchConfiguration("warehouse_sqlite_path")
+    launch_servo = LaunchConfiguration("launch_servo")
+    use_sim_time = LaunchConfiguration("use_sim_time")
+    publish_robot_description_semantic = LaunchConfiguration(
+        "publish_robot_description_semantic"
+    )
     execute_motion = LaunchConfiguration("execute_motion")
     point_cloud_topic = LaunchConfiguration("point_cloud_topic")
     image_topic = LaunchConfiguration("image_topic")
@@ -28,6 +37,14 @@ def generate_launch_description():
     camera_offset_xyzrpy = LaunchConfiguration("camera_offset_xyzrpy")
     camera_points_are_optical_frame = LaunchConfiguration("camera_points_are_optical_frame")
     tcp_pose_topic = LaunchConfiguration("tcp_pose_topic")
+    move_to_initial_pose_on_startup = LaunchConfiguration("move_to_initial_pose_on_startup")
+    initial_pose_xyzrpy = LaunchConfiguration("initial_pose_xyzrpy")
+    initial_pose_frame = LaunchConfiguration("initial_pose_frame")
+    initial_pose_rotation_format = LaunchConfiguration("initial_pose_rotation_format")
+    initial_pose_delay_sec = LaunchConfiguration("initial_pose_delay_sec")
+    initial_pose_ready_timeout_sec = LaunchConfiguration("initial_pose_ready_timeout_sec")
+    initial_pose_position_tolerance = LaunchConfiguration("initial_pose_position_tolerance")
+    initial_pose_orientation_tolerance = LaunchConfiguration("initial_pose_orientation_tolerance")
     approach_offset_z = LaunchConfiguration("approach_offset_z")
     grasp_offset_z = LaunchConfiguration("grasp_offset_z")
     lift_distance_z = LaunchConfiguration("lift_distance_z")
@@ -67,9 +84,7 @@ def generate_launch_description():
             robot_ip,
             " ",
             "joint_limit_params:=",
-            PathJoinSubstitution(
-                [FindPackageShare("ur_description"), "config", ur_type, "joint_limits.yaml"]
-            ),
+            joint_limit_params_file,
             " ",
             "kinematics_params:=",
             PathJoinSubstitution(
@@ -135,7 +150,8 @@ def generate_launch_description():
             " ",
             "tool_voltage:=0",
             " ",
-            "reverse_ip:=0.0.0.0",
+            "reverse_ip:=",
+            reverse_ip,
             " ",
             "script_command_port:=50004",
             " ",
@@ -206,6 +222,8 @@ def generate_launch_description():
             "ur_type": ur_type,
             "headless_mode": headless_mode,
             "use_mock_hardware": use_mock_hardware,
+            "reverse_ip": reverse_ip,
+            "joint_limit_params_file": joint_limit_params_file,
         }.items(),
     )
 
@@ -217,7 +235,7 @@ def generate_launch_description():
             {
                 "controllers": [
                     "joint_state_broadcaster",
-                    "joint_trajectory_controller",
+                    "scaled_joint_trajectory_controller",
                     "tcp_pose_broadcaster",
                 ],
                 "controller_manager": "/controller_manager",
@@ -240,7 +258,11 @@ def generate_launch_description():
         ),
         launch_arguments=[
             ("ur_type", ur_type),
-            ("launch_rviz", "false"),
+            ("launch_rviz", launch_rviz),
+            ("warehouse_sqlite_path", warehouse_sqlite_path),
+            ("launch_servo", launch_servo),
+            ("use_sim_time", use_sim_time),
+            ("publish_robot_description_semantic", publish_robot_description_semantic),
         ],
     )
 
@@ -263,10 +285,11 @@ def generate_launch_description():
             ("camera_namespace", "camera"),
             ("depth_module.depth_profile", "640x480x30"),
             ("rgb_camera.color_profile", "640x480x30"),
+            ("align_depth.enable", "true"),
             ("pointcloud.enable", "true"),
             ("pointcloud.stream_filter", "2"),
             ("pointcloud.allow_no_texture_points", "true"),
-            ("pointcloud.ordered_pc", "false"),
+            ("pointcloud.ordered_pc", "true"),
             ("publish_tf", "false"),
         ],
         condition=IfCondition(launch_realsense),
@@ -298,6 +321,14 @@ def generate_launch_description():
                 "camera_offset_xyzrpy": camera_offset_xyzrpy,
                 "camera_points_are_optical_frame": camera_points_are_optical_frame,
                 "tcp_pose_topic": tcp_pose_topic,
+                "move_to_initial_pose_on_startup": move_to_initial_pose_on_startup,
+                "initial_pose_xyzrpy": initial_pose_xyzrpy,
+                "initial_pose_frame": initial_pose_frame,
+                "initial_pose_rotation_format": initial_pose_rotation_format,
+                "initial_pose_delay_sec": initial_pose_delay_sec,
+                "initial_pose_ready_timeout_sec": initial_pose_ready_timeout_sec,
+                "initial_pose_position_tolerance": initial_pose_position_tolerance,
+                "initial_pose_orientation_tolerance": initial_pose_orientation_tolerance,
                 "approach_offset_z": approach_offset_z,
                 "grasp_offset_z": grasp_offset_z,
                 "lift_distance_z": lift_distance_z,
@@ -324,6 +355,17 @@ def generate_launch_description():
                 description="UR robot type (ur3, ur3e, ur5, ur5e, ur10, ur10e, ur16e).",
             ),
             DeclareLaunchArgument(
+                "joint_limit_params_file",
+                default_value=PathJoinSubstitution(
+                    [
+                        FindPackageShare("ur_move_merlab"),
+                        "config",
+                        "ur5_joint_limits_wide.yaml",
+                    ]
+                ),
+                description="Joint limits file used in the real robot description.",
+            ),
+            DeclareLaunchArgument(
                 "headless_mode",
                 default_value="true",
                 description="Enable headless mode for UR robot control.",
@@ -334,9 +376,39 @@ def generate_launch_description():
                 description="Use mock hardware instead of a real UR robot.",
             ),
             DeclareLaunchArgument(
+                "reverse_ip",
+                default_value="0.0.0.0",
+                description="PC IP address reachable from the robot for reverse/script connections.",
+            ),
+            DeclareLaunchArgument(
                 "controller_spawner_timeout",
                 default_value="60.0",
                 description="Timeout for controller spawner startup.",
+            ),
+            DeclareLaunchArgument(
+                "warehouse_sqlite_path",
+                default_value="/tmp/warehouse_ros.sqlite",
+                description="Path where MoveIt should store the warehouse database.",
+            ),
+            DeclareLaunchArgument(
+                "launch_rviz",
+                default_value="false",
+                description="Launch MoveIt RViz.",
+            ),
+            DeclareLaunchArgument(
+                "launch_servo",
+                default_value="false",
+                description="Launch MoveIt Servo.",
+            ),
+            DeclareLaunchArgument(
+                "use_sim_time",
+                default_value="false",
+                description="Use simulation time.",
+            ),
+            DeclareLaunchArgument(
+                "publish_robot_description_semantic",
+                default_value="true",
+                description="MoveGroup publishes robot description semantic.",
             ),
             DeclareLaunchArgument(
                 "execute_motion",
@@ -375,7 +447,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "camera_offset_xyzrpy",
-                default_value="[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+                default_value="[0.12, 0.02, 0.0, 0.0, 0.0, 0.0]",
                 description="Camera pose relative to tool0 as [x, y, z, roll, pitch, yaw]. Default is camera origin 8 cm along tool0 +X.",
             ),
             DeclareLaunchArgument(
@@ -389,13 +461,53 @@ def generate_launch_description():
                 description="PoseStamped topic from the UR tcp_pose_broadcaster.",
             ),
             DeclareLaunchArgument(
+                "move_to_initial_pose_on_startup",
+                default_value="true",
+                description="Move the robot to initial_pose_xyzrpy after startup.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_xyzrpy",
+                default_value="[-0.591, -0.011, 0.45, 0.0, 1.0, 0.0, 0.0]",
+                description="Initial TCP pose as [x, y, z, qx, qy, qz, qw].",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_frame",
+                default_value="base",
+                description="Frame for initial_pose_xyzrpy.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_rotation_format",
+                default_value="xyzw",
+                description="Rotation format for initial_pose_xyzrpy: xyzw, rotvec, or rpy.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_delay_sec",
+                default_value="2.0",
+                description="Delay before commanding the initial TCP pose.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_ready_timeout_sec",
+                default_value="60.0",
+                description="Time to wait for joint states and active controller before initial move.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_position_tolerance",
+                default_value="0.005",
+                description="Position tolerance in meters for the initial pose goal.",
+            ),
+            DeclareLaunchArgument(
+                "initial_pose_orientation_tolerance",
+                default_value="0.05",
+                description="Orientation tolerance in radians for the initial pose goal.",
+            ),
+            DeclareLaunchArgument(
                 "approach_offset_z",
-                default_value="0.12",
+                default_value="0.2",
                 description="Hover distance above the clicked grasp point.",
             ),
             DeclareLaunchArgument(
                 "grasp_offset_z",
-                default_value="0.0",
+                default_value="0.2",
                 description="Z offset added to the clicked point for final grasp TCP pose.",
             ),
             DeclareLaunchArgument(
@@ -437,11 +549,16 @@ def generate_launch_description():
             robot_state_helper,
             urscript_interface,
             rsp,
-            control_node,
-            ensure_ur_controllers,
-            ur_moveit,
-            realsense_camera,
-            get_object_pose,
-            real_click_pick_place,
+            TimerAction(
+                period=5.0,
+                actions=[
+                    control_node,
+                    ensure_ur_controllers,
+                    ur_moveit,
+                    realsense_camera,
+                    get_object_pose,
+                    real_click_pick_place,
+                ],
+            ),
         ]
     )
