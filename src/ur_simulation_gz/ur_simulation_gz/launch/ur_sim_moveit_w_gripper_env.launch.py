@@ -28,6 +28,23 @@ def launch_setup(context, *args, **kwargs):
             "-allow_renaming",
             "true", 
         ],)
+    gz_spawn_object2 = Node(
+        package="ros_gz_sim",
+        executable="create",
+        output="screen",
+        arguments=[
+            "-world",
+            "empty",
+            "-file",
+            "/home/bcalli/datasets/ycb-models/008_pudding_box/pudding_box.sdf",
+            "-name",
+            "target_object2",
+            "-x", "0.45",
+            "-y", "0.15",
+            "-z", "1.0",
+            "-allow_renaming",
+            "true", 
+        ],)
     gz_spawn_table = Node(
         package="ros_gz_sim",
         executable="create",
@@ -112,6 +129,7 @@ def launch_setup(context, *args, **kwargs):
 
     nodes_to_start = [
         gz_spawn_object,
+        gz_spawn_object2,
         gz_spawn_table,
         gz_spawn_camera,
         gz_sim_bridge_camera_rgb_image,

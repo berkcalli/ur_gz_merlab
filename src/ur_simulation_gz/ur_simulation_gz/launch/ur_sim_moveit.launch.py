@@ -64,7 +64,7 @@ def launch_setup(context, *args, **kwargs):
         launch_arguments={
             "ur_type": ur_type,
             "use_sim_time": "true",
-            "launch_rviz": "true",
+            "launch_rviz": "false",
         }.items(),
     )
 

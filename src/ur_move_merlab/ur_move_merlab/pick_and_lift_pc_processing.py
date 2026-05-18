@@ -6,6 +6,8 @@ from collections import deque
 import cv2
 import numpy as np
 import rclpy
+from builtin_interfaces.msg import Duration
+from common_interfaces_merlab.srv import SendJointTrajectoryPoint
 from geometry_msgs.msg import Pose
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import HistoryPolicy
@@ -13,6 +15,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import Image
+from sensor_msgs.msg import JointState
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Float64MultiArray
@@ -45,6 +48,8 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.declare_parameter("display_grasp_wait_sec", 3.0)
         self.declare_parameter("display_window_name", "pc_processing_grasp")
         self.declare_parameter("use_detected_grasp_orientation", True)
+        self.declare_parameter("pre_grasp_hover_offset_z", 0.15)
+        self.declare_parameter("min_grasp_table_clearance", 0.05)
         self.declare_parameter("gripper_open_position", 0.0)
         self.declare_parameter("gripper_open_wait_sec", 1.5)
         self.declare_parameter("place_x", 0.45)
@@ -56,6 +61,20 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.declare_parameter("table_max_x", 0.75)
         self.declare_parameter("table_min_y", -0.35)
         self.declare_parameter("table_max_y", 0.35)
+        self.declare_parameter("joint_state_topic", "/joint_states")
+        self.declare_parameter("release_base_joint_delta_deg", 90.0)
+        self.declare_parameter("release_joint_move_time_sec", 0.5)
+        self.declare_parameter(
+            "controller_joints",
+            [
+                "shoulder_pan_joint",
+                "shoulder_lift_joint",
+                "elbow_joint",
+                "wrist_1_joint",
+                "wrist_2_joint",
+                "wrist_3_joint",
+            ],
+        )
 
         self.point_cloud_topic = self.get_parameter("point_cloud_topic").value
         self.image_topic = self.get_parameter("image_topic").value
@@ -76,6 +95,12 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.use_detected_grasp_orientation = self.get_parameter(
             "use_detected_grasp_orientation"
         ).value
+        self.pre_grasp_hover_offset_z = self.get_parameter(
+            "pre_grasp_hover_offset_z"
+        ).value
+        self.min_grasp_table_clearance = self.get_parameter(
+            "min_grasp_table_clearance"
+        ).value
         self.gripper_open_position = self.get_parameter("gripper_open_position").value
         self.gripper_open_wait_sec = self.get_parameter("gripper_open_wait_sec").value
         self.place_x = self.get_parameter("place_x").value
@@ -87,8 +112,19 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         self.table_max_x = self.get_parameter("table_max_x").value
         self.table_min_y = self.get_parameter("table_min_y").value
         self.table_max_y = self.get_parameter("table_max_y").value
+        self.joint_state_topic = self.get_parameter("joint_state_topic").value
+        self.release_base_joint_delta = math.radians(
+            self.get_parameter("release_base_joint_delta_deg").value
+        )
+        self.release_joint_move_time_sec = float(
+            self.get_parameter("release_joint_move_time_sec").value
+        )
+        self.controller_joints = list(self.get_parameter("controller_joints").value)
         self.latest_cloud = None
         self.latest_image = None
+        self.latest_joint_state = None
+        self.selected_grasp_table_z = None
+        self.selected_grasp_height = None
         self.unsupported_image_encodings = set()
 
         qos_profile = QoSProfile(
@@ -108,8 +144,23 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
             self.image_callback,
             qos_profile,
         )
+        self.joint_state_sub = self.create_subscription(
+            JointState,
+            self.joint_state_topic,
+            self.joint_state_callback,
+            10,
+        )
+
         self.get_logger().info(f"Waiting for point clouds on {self.point_cloud_topic}")
         self.get_logger().info(f"Displaying detected grasps on {self.image_topic}")
+        self.get_logger().info(f"Reading robot joints from {self.joint_state_topic}")
+        self.cli_move_single_pose = self.create_client(
+            SendJointTrajectoryPoint,
+            "move_traj_single_point",
+        )
+        while not self.cli_move_single_pose.wait_for_service(timeout_sec=1.0):
+            self.get_logger().info("service not available, waiting again...")
+
 
     def point_cloud_callback(self, msg):
         self.latest_cloud = msg
@@ -121,6 +172,97 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
         image = image_msg_to_bgr(msg, self.unsupported_image_encodings)
         if image is not None:
             self.latest_image = image
+
+    def joint_state_callback(self, msg):
+        if msg.name:
+            self.latest_joint_state = msg
+
+    def sendTrajSinglePointJoint(self, joint_refs, time_from_start=4):
+        duration_sec = max(0.0, float(time_from_start))
+        whole_sec = int(duration_sec)
+        nanosec = int(round((duration_sec - whole_sec) * 1_000_000_000))
+        if nanosec >= 1_000_000_000:
+            whole_sec += 1
+            nanosec -= 1_000_000_000
+
+        self.req_traj_point.goal_point.positions = joint_refs
+        self.req_traj_point.goal_point.time_from_start = Duration(
+            sec=whole_sec,
+            nanosec=nanosec,
+        )
+        return self.cli_move_single_pose.call_async(self.req_traj_point)
+
+    def wait_for_joint_positions(self, timeout_sec=3.0):
+        deadline = time.monotonic() + timeout_sec
+        while rclpy.ok():
+            joint_positions = self.current_joint_positions()
+            if joint_positions is not None:
+                return joint_positions
+            if time.monotonic() >= deadline:
+                missing = ", ".join(self.controller_joints)
+                self.get_logger().error(
+                    f"No complete joint state received for controller joints: {missing}"
+                )
+                return None
+            rclpy.spin_once(self, timeout_sec=0.1)
+
+    def current_joint_positions(self):
+        if self.latest_joint_state is None:
+            return None
+
+        positions_by_name = dict(
+            zip(self.latest_joint_state.name, self.latest_joint_state.position)
+        )
+        try:
+            return [positions_by_name[joint] for joint in self.controller_joints]
+        except KeyError:
+            return None
+
+    def wait_for_joint_target(self, target_positions, timeout_sec=3.0, tolerance=0.03):
+        deadline = time.monotonic() + timeout_sec
+        while rclpy.ok():
+            joint_positions = self.current_joint_positions()
+            if joint_positions is not None:
+                max_error = max(
+                    abs(actual - target)
+                    for actual, target in zip(joint_positions, target_positions)
+                )
+                if max_error <= tolerance:
+                    return True
+            if time.monotonic() >= deadline:
+                self.get_logger().error(
+                    "Release joint target was not reached within tolerance "
+                    f"{tolerance:.3f} rad"
+                )
+                return False
+            rclpy.spin_once(self, timeout_sec=0.1)
+
+    def move_to_release_configuration(self):
+        joint_positions = self.wait_for_joint_positions()
+        if joint_positions is None:
+            return False
+
+        release_positions = list(joint_positions)
+        release_positions[0] += self.release_base_joint_delta
+        self.get_logger().info(
+            "Moving to release configuration: "
+            f"{self.controller_joints[0]} "
+            f"{joint_positions[0]:.3f} -> {release_positions[0]:.3f} rad"
+        )
+
+        future = self.sendTrajSinglePointJoint(
+            release_positions,
+            time_from_start=self.release_joint_move_time_sec,
+        )
+        if not wait_for_success(self, future, "Release joint trajectory request"):
+            self.get_logger().warn(
+                "Release trajectory service failed; checking measured joint state before aborting"
+            )
+
+        return self.wait_for_joint_target(
+            release_positions,
+            timeout_sec=max(5.0, self.release_joint_move_time_sec + 3.0),
+        )
 
     def wait_for_cloud(self):
         deadline = time.monotonic() + self.cloud_timeout_sec
@@ -204,6 +346,7 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
                 heights,
                 cluster_pixels,
                 normal,
+                offset,
                 self.top_surface_thickness,
                 self.min_top_surface_points,
                 self.target_frame,
@@ -228,14 +371,17 @@ class PointCloudProcessingTaskManager(SimpleTaskManager):
             return None
 
         best = grasp_candidates[0]
+        self.selected_grasp_table_z = best["table_z"]
+        self.selected_grasp_height = best["height_above_table"]
         self.get_logger().info(
             "Selected PC grasp: "
             f"top_points={best['top_point_count']}, "
             f"center=({best['pose'].pose.position.x:.3f}, "
             f"{best['pose'].pose.position.y:.3f}, "
             f"{best['pose'].pose.position.z:.3f}), "
-            f"major_axis=({best['major_axis'][0]:.3f}, "
-            f"{best['major_axis'][1]:.3f}, {best['major_axis'][2]:.3f})"
+            f"height={best['height_above_table']:.3f}, "
+            f"grasp_axis=({best['grasp_axis'][0]:.3f}, "
+            f"{best['grasp_axis'][1]:.3f}, {best['grasp_axis'][2]:.3f})"
         )
         self.display_detected_grasp(best)
         return best["pose"]
@@ -504,6 +650,7 @@ def make_grasp_from_cluster(
     heights,
     pixels,
     plane_normal,
+    plane_offset,
     top_surface_thickness,
     min_top_surface_points,
     target_frame,
@@ -519,14 +666,19 @@ def make_grasp_from_cluster(
     centered = top_points - centroid
     covariance = centered.T @ centered / max(1, top_points.shape[0] - 1)
     eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-    major_axis = eigenvectors[:, int(np.argmax(eigenvalues))]
-    major_axis = project_onto_plane(major_axis, plane_normal)
-    if major_axis is None:
+    normal_axis_index = int(np.argmax(np.abs(eigenvectors.T @ plane_normal)))
+    in_plane_indices = [
+        index for index in range(eigenvectors.shape[1]) if index != normal_axis_index
+    ]
+    grasp_axis_index = min(in_plane_indices, key=lambda index: eigenvalues[index])
+    grasp_axis = eigenvectors[:, grasp_axis_index]
+    grasp_axis = project_onto_plane(grasp_axis, plane_normal)
+    if grasp_axis is None:
         return None
-    if major_axis[0] < 0.0:
-        major_axis = -major_axis
+    if grasp_axis[0] < 0.0:
+        grasp_axis = -grasp_axis
 
-    orientation = top_down_axis_quaternion(major_axis, plane_normal)
+    orientation = top_down_axis_quaternion(grasp_axis, plane_normal)
 
     pose = PoseStamped()
     pose.header.frame_id = target_frame
@@ -538,14 +690,17 @@ def make_grasp_from_cluster(
     pose.pose.orientation.z = orientation[2]
     pose.pose.orientation.w = orientation[3]
 
-    planar_extent = np.ptp(top_points @ major_axis)
+    table_z = table_z_at_xy(centroid[0], centroid[1], plane_normal, plane_offset)
+    planar_extent = np.ptp(top_points @ grasp_axis)
     score = float(top_points.shape[0]) + 100.0 * float(planar_extent)
     return {
         "pose": pose,
-        "major_axis": major_axis,
+        "grasp_axis": grasp_axis,
         "score": score,
         "top_point_count": top_points.shape[0],
         "top_pixels": top_pixels,
+        "table_z": table_z,
+        "height_above_table": top_height,
     }
 
 
@@ -584,17 +739,51 @@ def draw_grasp_rectangle(image, top_pixels):
 def execute_grasp_place_and_release(task_manager, grasp_pose):
     target_pose = copy_pose(grasp_pose.pose)
     target_pose.position.z += task_manager.grasp_approach_offset_z
+    if task_manager.selected_grasp_table_z is not None:
+        min_tcp_z = (
+            task_manager.selected_grasp_table_z
+            + task_manager.min_grasp_table_clearance
+            + task_manager.grasp_approach_offset_z
+        )
+        if target_pose.position.z < min_tcp_z:
+            original_z = target_pose.position.z
+            target_pose.position.z = min_tcp_z
+            task_manager.get_logger().warn(
+                "Clamped grasp height to preserve table clearance: "
+                f"object_height={task_manager.selected_grasp_height:.3f}, "
+                f"table_z={task_manager.selected_grasp_table_z:.3f}, "
+                f"tcp_to_grasp_z={task_manager.grasp_approach_offset_z:.3f}, "
+                f"original_z={original_z:.3f}, target_z={target_pose.position.z:.3f}"
+            )
     if not task_manager.use_detected_grasp_orientation:
         set_top_down_gripper_orientation(target_pose)
 
+    hover_pose = copy_pose(target_pose)
+    hover_pose.position.z += task_manager.pre_grasp_hover_offset_z
     task_manager.get_logger().info(
-        f"Moving to grasp pose in {task_manager.target_frame}: "
+        f"Moving above grasp pose in {task_manager.target_frame}: "
+        f"x={hover_pose.position.x:.3f}, "
+        f"y={hover_pose.position.y:.3f}, "
+        f"z={hover_pose.position.z:.3f}"
+    )
+    if not send_cartesian_pose_step(
+        task_manager,
+        hover_pose,
+        "Pre-grasp hover pose request",
+    ):
+        return False
+
+    task_manager.get_logger().info(
+        f"Descending vertically to grasp pose in {task_manager.target_frame}: "
         f"x={target_pose.position.x:.3f}, "
         f"y={target_pose.position.y:.3f}, "
         f"z={target_pose.position.z:.3f}"
     )
-    future = task_manager.sendPose(target_pose)
-    if not wait_for_success(task_manager, future, "Cartesian grasp pose request"):
+    if not send_cartesian_pose_step(
+        task_manager,
+        target_pose,
+        "Cartesian grasp pose request",
+    ):
         return False
 
     task_manager.closeGripper()
@@ -609,52 +798,15 @@ def execute_grasp_place_and_release(task_manager, grasp_pose):
     if not wait_for_success(task_manager, future, "Lift pose request"):
         return False
 
-    transfer_z = max(
-        task_manager.place_transfer_z,
-        lift_pose.position.z,
-        task_manager.place_z,
-    )
-    transfer_lift_pose = copy_pose(lift_pose)
-    transfer_lift_pose.position.z = transfer_z
-    if not send_cartesian_pose_step(
-        task_manager,
-        transfer_lift_pose,
-        "Transfer lift pose request",
-    ):
-        return False
-
-    transfer_place_pose = copy_pose(transfer_lift_pose)
-    transfer_place_pose.position.x = task_manager.place_x
-    transfer_place_pose.position.y = task_manager.place_y
-    task_manager.get_logger().info(
-        f"Moving object above outside-table release area in {task_manager.target_frame}: "
-        f"x={transfer_place_pose.position.x:.3f}, "
-        f"y={transfer_place_pose.position.y:.3f}, "
-        f"z={transfer_place_pose.position.z:.3f}"
-    )
-    if not send_cartesian_pose_step(
-        task_manager,
-        transfer_place_pose,
-        "Transfer place pose request",
-    ):
-        return False
-
-    place_pose = copy_pose(transfer_place_pose)
-    place_pose.position.z = task_manager.place_z
-    task_manager.get_logger().info(
-        f"Descending to outside-table release pose in {task_manager.target_frame}: "
-        f"x={place_pose.position.x:.3f}, "
-        f"y={place_pose.position.y:.3f}, "
-        f"z={place_pose.position.z:.3f}"
-    )
-    if not send_cartesian_pose_step(task_manager, place_pose, "Place descend request"):
+    release_completed = task_manager.move_to_release_configuration()
+    if not release_completed:
         task_manager.get_logger().warn(
-            "Could not descend to release height; releasing at transfer height instead"
+            "Release joint move did not complete cleanly; opening gripper anyway"
         )
 
     task_manager.openGripper()
     wait_with_spin(task_manager, task_manager.gripper_open_wait_sec)
-    return True
+    return release_completed
 
 
 def send_cartesian_pose_step(task_manager, pose, label):
@@ -719,6 +871,12 @@ def project_onto_plane(vector, normal):
     if norm < 1e-9:
         return None
     return projected / norm
+
+
+def table_z_at_xy(x, y, normal, offset):
+    if abs(normal[2]) < 1e-9:
+        return None
+    return float(-(normal[0] * x + normal[1] * y + offset) / normal[2])
 
 
 def top_down_axis_quaternion(major_axis, plane_normal):

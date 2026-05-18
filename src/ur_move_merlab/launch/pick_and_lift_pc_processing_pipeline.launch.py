@@ -15,7 +15,11 @@ def generate_launch_description():
     point_cloud_topic = LaunchConfiguration("point_cloud_topic")
     image_topic = LaunchConfiguration("image_topic")
     grasp_approach_offset_z = LaunchConfiguration("grasp_approach_offset_z")
+    pre_grasp_hover_offset_z = LaunchConfiguration("pre_grasp_hover_offset_z")
+    min_grasp_table_clearance = LaunchConfiguration("min_grasp_table_clearance")
     lift_height = LaunchConfiguration("lift_height")
+    gripper_closed_position = LaunchConfiguration("gripper_closed_position")
+    gripper_close_wait_sec = LaunchConfiguration("gripper_close_wait_sec")
     display_grasp = LaunchConfiguration("display_grasp")
     display_grasp_wait_sec = LaunchConfiguration("display_grasp_wait_sec")
     place_x = LaunchConfiguration("place_x")
@@ -33,6 +37,8 @@ def generate_launch_description():
     object_max_height = LaunchConfiguration("object_max_height")
     cluster_tolerance = LaunchConfiguration("cluster_tolerance")
     top_surface_thickness = LaunchConfiguration("top_surface_thickness")
+    release_base_joint_delta_deg = LaunchConfiguration("release_base_joint_delta_deg")
+    release_joint_move_time_sec = LaunchConfiguration("release_joint_move_time_sec")
 
     sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -69,7 +75,11 @@ def generate_launch_description():
                         "point_cloud_topic": point_cloud_topic,
                         "image_topic": image_topic,
                         "grasp_approach_offset_z": grasp_approach_offset_z,
+                        "pre_grasp_hover_offset_z": pre_grasp_hover_offset_z,
+                        "min_grasp_table_clearance": min_grasp_table_clearance,
                         "lift_height": lift_height,
+                        "gripper_closed_position": gripper_closed_position,
+                        "gripper_close_wait_sec": gripper_close_wait_sec,
                         "display_grasp": display_grasp,
                         "display_grasp_wait_sec": display_grasp_wait_sec,
                         "place_x": place_x,
@@ -87,6 +97,8 @@ def generate_launch_description():
                         "object_max_height": object_max_height,
                         "cluster_tolerance": cluster_tolerance,
                         "top_surface_thickness": top_surface_thickness,
+                        "release_base_joint_delta_deg": release_base_joint_delta_deg,
+                        "release_joint_move_time_sec": release_joint_move_time_sec,
                     }
                 ],
             )
@@ -117,13 +129,33 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "grasp_approach_offset_z",
-                default_value="0.2",
+                default_value="0.17",
                 description="Z offset added to the detected grasp pose before grasping.",
+            ),
+            DeclareLaunchArgument(
+                "pre_grasp_hover_offset_z",
+                default_value="0.15",
+                description="Additional Z offset used for the hover waypoint above the grasp pose.",
+            ),
+            DeclareLaunchArgument(
+                "min_grasp_table_clearance",
+                default_value="0.05",
+                description="Minimum grasp target Z clearance above the detected table plane.",
             ),
             DeclareLaunchArgument(
                 "lift_height",
                 default_value="0.15",
                 description="Z lift distance after closing the gripper.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_closed_position",
+                default_value="0.700",
+                description="Robotiq finger joint target used while grasping.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_close_wait_sec",
+                default_value="2.5",
+                description="Seconds to hold the close command before lifting.",
             ),
             DeclareLaunchArgument(
                 "display_grasp",
@@ -209,6 +241,16 @@ def generate_launch_description():
                 "top_surface_thickness",
                 default_value="0.025",
                 description="Thickness below each cluster top used for top-surface PCA.",
+            ),
+            DeclareLaunchArgument(
+                "release_base_joint_delta_deg",
+                default_value="90.0",
+                description="Degrees added to shoulder_pan_joint after lifting for release.",
+            ),
+            DeclareLaunchArgument(
+                "release_joint_move_time_sec",
+                default_value="0.5",
+                description="Time from start for the release joint trajectory point.",
             ),
             sim_launch,
             ur_move_simple_interface,

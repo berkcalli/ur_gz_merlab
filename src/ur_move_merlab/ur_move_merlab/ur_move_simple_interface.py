@@ -64,7 +64,8 @@ class JTCClient(rclpy.node.Node):
     def __init__(self):
         super().__init__("jtc_client")
         self._cb_group = ReentrantCallbackGroup()
-        self.declare_parameter("controller_name", "scaled_joint_trajectory_controller")
+        self.declare_parameter("controller_name", "joint_trajectory_controller")
+        self.declare_parameter("joint_trajectory_timeout_sec", 90.0)
         self.declare_parameter(
             "joints",
             [
@@ -77,7 +78,11 @@ class JTCClient(rclpy.node.Node):
             ],
         )
 
-        controller_name = self.get_parameter("controller_name").value + "/follow_joint_trajectory"
+        self.controller_name = self.get_parameter("controller_name").value
+        self.joint_trajectory_timeout_sec = float(
+            self.get_parameter("joint_trajectory_timeout_sec").value
+        )
+        controller_name = self.controller_name + "/follow_joint_trajectory"
         self.joints = self.get_parameter("joints").value
 
         if self.joints is None or len(self.joints) == 0:
@@ -208,7 +213,7 @@ class JTCClient(rclpy.node.Node):
 
         exec_goal = ExecuteTrajectory.Goal()
         exec_goal.trajectory = res.solution
-        exec_goal.controller_names = ["scaled_joint_trajectory_controller"]
+        exec_goal.controller_names = [self.controller_name]
 
         self.get_logger().debug("Sending ExecuteTrajectory goal")
         exec_future = self.execute_action.send_goal_async(exec_goal)
@@ -256,15 +261,13 @@ class JTCClient(rclpy.node.Node):
     def singlePointTrajectoryCallback(self, request, response):
 
         self.get_logger().info("Received Single Pose service")
-        self.execute_setpoint(request.goal_point)
-        response.success = True
+        response.success = self.execute_setpoint(request.goal_point)
         return response
 
     def multiPointTrajectoryCallback(self, request, response):
 
         self.get_logger().info("Received Trajectory with multiple set points")
-        self.execute_multi_point_trajectory(request.goal_points)
-        response.success = True
+        response.success = self.execute_multi_point_trajectory(request.goal_points)
         return response
     
 
@@ -286,14 +289,16 @@ class JTCClient(rclpy.node.Node):
             JointTolerance(position=0.01, velocity=0.01, name=self.joints[i]) for i in range(6)
         ]
 
-        self._send_goal_future = self._action_client.send_goal_async(goal_to_execute)
-        self._send_goal_future.add_done_callback(self.goal_response_callback)
+        return self.send_joint_trajectory_goal(goal_to_execute)
         
 
     def execute_multi_point_trajectory(self, trajectory_points):
         self.get_logger().info("Executing multiple setpoint")
         goal = JointTrajectory()
         goal.joint_names = self.joints
+        if not trajectory_points.points:
+            self.get_logger().error("Received empty joint trajectory")
+            return False
 
         for point_x in trajectory_points.points:
             print('Point positions:', point_x.positions)
@@ -301,16 +306,57 @@ class JTCClient(rclpy.node.Node):
 
             goal.points.append(point_x)
 
-            goal_to_execute = FollowJointTrajectory.Goal()
-            goal_to_execute.trajectory = goal
+        goal_to_execute = FollowJointTrajectory.Goal()
+        goal_to_execute.trajectory = goal
 
-            goal_to_execute.goal_time_tolerance = Duration(sec=0, nanosec=500000000)
-            goal_to_execute.goal_tolerance = [
+        goal_to_execute.goal_time_tolerance = Duration(sec=0, nanosec=500000000)
+        goal_to_execute.goal_tolerance = [
             JointTolerance(position=0.02, velocity=0.02, name=self.joints[i]) for i in range(6)
-            ]
+        ]
 
-        self._send_goal_future = self._action_client.send_goal_async(goal_to_execute)
-        self._send_goal_future.add_done_callback(self.goal_response_callback)
+        return self.send_joint_trajectory_goal(goal_to_execute)
+
+    def send_joint_trajectory_goal(self, goal_to_execute, timeout_sec=None):
+        if timeout_sec is None:
+            timeout_sec = self.joint_trajectory_timeout_sec
+
+        send_goal_future = self._action_client.send_goal_async(goal_to_execute)
+        start = time.monotonic()
+        while rclpy.ok() and not send_goal_future.done():
+            if time.monotonic() - start > 5.0:
+                self.get_logger().error("Joint trajectory goal send timed out")
+                return False
+            time.sleep(0.05)
+
+        goal_handle = send_goal_future.result()
+        if goal_handle is None or not goal_handle.accepted:
+            self.get_logger().error("Joint trajectory goal rejected")
+            return False
+
+        result_future = goal_handle.get_result_async()
+        start = time.monotonic()
+        while rclpy.ok() and not result_future.done():
+            if time.monotonic() - start > timeout_sec:
+                self.get_logger().error("Joint trajectory execution timed out")
+                return False
+            time.sleep(0.05)
+
+        result = result_future.result()
+        if result is None:
+            self.get_logger().error("Joint trajectory returned no result")
+            return False
+
+        status = result.status
+        error_code = result.result.error_code
+        self.get_logger().info(f"Done with result: {self.status_to_str(status)}")
+        if status != GoalStatus.STATUS_SUCCEEDED:
+            return False
+        if error_code != FollowJointTrajectory.Result.SUCCESSFUL:
+            self.get_logger().error(
+                f"Joint trajectory failed: {self.error_code_to_str(error_code)}"
+            )
+            return False
+        return True
         
     def goal_response_callback(self, future):
         goal_handle = future.result()

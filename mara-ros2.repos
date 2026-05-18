@@ -15,7 +15,7 @@ repositories:
     type: git
     url: https://github.com/AcutronicRobotics/hans_modular_servomotor.git
     version: master
-  control_msgs:
+  realsense-ros:
     type: git
-    url: https://github.com/erlerobot/control_msgs/
-    version: crystal
+    url: https://github.com/IntelRealSense/realsense-ros.git
+    version: jazzy

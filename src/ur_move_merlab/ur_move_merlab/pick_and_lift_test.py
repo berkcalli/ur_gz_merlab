@@ -27,7 +27,7 @@ class SimpleTaskManager(rclpy.node.Node):
         self.declare_parameter("grasp_approach_offset_z", 0.10)
         self.declare_parameter("lift_height", 0.15)
         self.declare_parameter("gripper_command_topic", "/forward_position_controller_gripper/commands")
-        self.declare_parameter("gripper_closed_position", 0.695)
+        self.declare_parameter("gripper_closed_position", 0.700)
         self.declare_parameter("gripper_close_wait_sec", 2.0)
         self.latest_sample_point = None
         self.sample_point_topic = self.get_parameter("sample_point_topic").value

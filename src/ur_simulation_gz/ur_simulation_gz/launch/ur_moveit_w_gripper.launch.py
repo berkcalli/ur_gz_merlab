@@ -64,7 +64,7 @@ def load_yaml(package_name, file_path):
 def declare_arguments():
     return LaunchDescription(
         [
-            DeclareLaunchArgument("launch_rviz", default_value="true", description="Launch RViz?"),
+            DeclareLaunchArgument("launch_rviz", default_value="false", description="Launch RViz?"),
             DeclareLaunchArgument(
                 "ur_type",
                 description="Typo/series of used UR robot.",
