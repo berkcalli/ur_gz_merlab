@@ -1,6 +1,7 @@
 import ast
 import math
 import time
+from importlib import import_module
 
 import rclpy
 from controller_manager_msgs.srv import ListControllers
@@ -20,6 +21,8 @@ from tf2_ros import TransformListener
 from rclpy.action import ActionClient
 from control_msgs.action import GripperCommand
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints
 from moveit_msgs.msg import MoveItErrorCodes
@@ -30,6 +33,21 @@ from moveit_msgs.action import ExecuteTrajectory
 from shape_msgs.msg import SolidPrimitive
 
 from ur_move_merlab.pick_and_lift_test import apply_transform, rotate_vector
+
+
+class URScriptPublisherRobot:
+    def __init__(self, publisher, logger):
+        self.publisher = publisher
+        self.logger = logger
+
+    def send_program(self, program):
+        msg = String()
+        msg.data = program
+        self.publisher.publish(msg)
+        self.logger.info("Published Robotiq URScript command")
+
+    def close(self):
+        pass
 
 
 def quaternion_from_euler(roll, pitch, yaw):
@@ -84,12 +102,15 @@ class RealClickPickPlace(Node):
         self.declare_parameter("target_frame", "base_link")
         self.declare_parameter("camera_to_robot_tf_timeout_sec", 5.0)
         self.declare_parameter("use_robot_pose_for_camera", True)
-        self.declare_parameter("camera_offset_xyzrpy", [0.08, 0.0, 0.0, 0.0, 0.0, 0.0])
+        self.declare_parameter(
+            "camera_offset_xyzrpy",
+            [0.08, 0.0, 0.0, 0.0, 0.0, math.pi / 2.0],
+        )
         self.declare_parameter("camera_points_are_optical_frame", True)
         self.declare_parameter("tcp_pose_topic", "/tcp_pose_broadcaster/pose")
         self.declare_parameter("tcp_pose_timeout_sec", 5.0)
         self.declare_parameter("execute_motion", False)
-        self.declare_parameter("run_once", True)
+        self.declare_parameter("run_once", False)
         self.declare_parameter("move_to_initial_pose_on_startup", True)
         self.declare_parameter(
             "initial_pose_xyzrpy",
@@ -119,11 +140,20 @@ class RealClickPickPlace(Node):
         self.declare_parameter("workspace_max", [0.8, 0.6, 0.7])
         self.declare_parameter("gripper_settle_sec", 1.0)
         self.declare_parameter("use_gripper", False)
+        self.declare_parameter("gripper_backend", "urx")
+        self.declare_parameter("gripper_robot_ip", "192.168.1.2")
+        self.declare_parameter("urscript_command_topic", "/urscript_interface/script_command")
+        self.declare_parameter(
+            "resend_robot_program_service",
+            "/io_and_status_controller/resend_robot_program",
+        )
+        self.declare_parameter("resend_robot_program_after_gripper", True)
         self.declare_parameter(
             "gripper_action_name", "/robotiq_gripper_controller/gripper_cmd"
         )
+        self.declare_parameter("gripper_open_position", 0.0)
+        self.declare_parameter("gripper_closed_position", 0.8)
         self.declare_parameter("robot_tf_ready_timeout_sec", 15.0)
-        
 
         self.sample_point_topic = self.get_parameter("sample_point_topic").value
         self.target_frame = self.get_parameter("target_frame").value
@@ -183,7 +213,24 @@ class RealClickPickPlace(Node):
         self.workspace_max = list(self.get_parameter("workspace_max").value)
         self.gripper_settle_sec = self.get_parameter("gripper_settle_sec").value
         self.use_gripper = self.get_parameter("use_gripper").value
+        self.gripper_backend = str(
+            self.get_parameter("gripper_backend").value
+        ).strip().lower()
+        self.gripper_robot_ip = self.get_parameter("gripper_robot_ip").value
+        self.urscript_command_topic = self.get_parameter("urscript_command_topic").value
+        self.resend_robot_program_service = self.get_parameter(
+            "resend_robot_program_service"
+        ).value
+        self.resend_robot_program_after_gripper = self.get_parameter(
+            "resend_robot_program_after_gripper"
+        ).value
         self.gripper_action_name = self.get_parameter("gripper_action_name").value
+        self.gripper_open_position = float(
+            self.get_parameter("gripper_open_position").value
+        )
+        self.gripper_closed_position = float(
+            self.get_parameter("gripper_closed_position").value
+        )
         self.robot_tf_ready_timeout_sec = self.get_parameter(
             "robot_tf_ready_timeout_sec"
         ).value
@@ -193,6 +240,11 @@ class RealClickPickPlace(Node):
         self.completed = False
         self._last_tcp_pose = None
         self._motion_frame = self.target_frame
+        self._urx_robot = None
+        self._urx_gripper = None
+        self._urx_gripper_activated = False
+        self._urscript_pub = None
+        self.resend_robot_program_client = None
 
         self.get_logger().warn("Parameters declared")
 
@@ -224,14 +276,37 @@ class RealClickPickPlace(Node):
         self.execute_trajectory_action.wait_for_server(timeout_sec=10.0)
         self.move_group_action.wait_for_server(timeout_sec=10.0)
         self.get_logger().warn("MoveIt interfaces are available")
-        # Gripper action client
-        self.gripper_client = ActionClient(
-            self,
-            GripperCommand,
-            self.gripper_action_name,
-            callback_group=self._cb_group,
-        )
-        self.get_logger().warn(f"Gripper action client set up on {self.gripper_action_name}")
+        self.gripper_client = None
+        if self.gripper_backend == "action":
+            self.gripper_client = ActionClient(
+                self,
+                GripperCommand,
+                self.gripper_action_name,
+                callback_group=self._cb_group,
+            )
+            self.get_logger().warn(
+                f"Gripper action client set up on {self.gripper_action_name}"
+            )
+        elif self.gripper_backend == "urx":
+            self._urscript_pub = self.create_publisher(
+                String,
+                self.urscript_command_topic,
+                10,
+            )
+            self.resend_robot_program_client = self.create_client(
+                Trigger,
+                self.resend_robot_program_service,
+                callback_group=self._cb_group,
+            )
+            self.get_logger().warn(
+                "Using URX Robotiq gripper scripts through "
+                f"{self.urscript_command_topic}"
+            )
+        elif self.use_gripper:
+            self.get_logger().error(
+                "Unsupported gripper_backend "
+                f"'{self.gripper_backend}'. Use 'urx' or 'action'."
+            )
         self._last_joint_state = None
         self._joint_state_sub = self.create_subscription(
             JointState,
@@ -252,7 +327,7 @@ class RealClickPickPlace(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         sample_point_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            durability=DurabilityPolicy.VOLATILE,
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
@@ -369,11 +444,11 @@ class RealClickPickPlace(Node):
             )
             return False
 
-        self.log_current_end_effector_pose("before initial pose move")
-
         if not self.wait_for_motion_ready(self.initial_pose_ready_timeout_sec):
             self.get_logger().error("Motion stack is not ready for initial pose move")
             return False
+
+        self.log_current_end_effector_pose("before initial pose move")
 
         if not self._plan_and_execute_pose_goal(initial_pose):
             self.get_logger().error("Failed to move to initial pose")
@@ -509,12 +584,157 @@ class RealClickPickPlace(Node):
     def _tcp_pose_cb(self, msg):
         self._last_tcp_pose = msg
 
-    def _send_gripper_goal(self, position: float, max_effort: float = 100.0, timeout_sec: float = 10.0) -> bool:
+    def _ensure_urx_gripper(self) -> bool:
+        if self._urx_gripper is not None:
+            return True
+
+        if self._urscript_pub is None:
+            self.get_logger().error("URScript publisher was not initialized")
+            return False
+
+        try:
+            robotiq_module = import_module("urx.robotiq_two_finger_gripper")
+            gripper_class = robotiq_module.Robotiq_Two_Finger_Gripper
+        except (ImportError, AttributeError) as exc:
+            self.get_logger().error(
+                "Could not import URX Robotiq gripper support. "
+                "Make sure the python-urx package in this workspace is installed/sourced. "
+                f"Import error: {exc}"
+            )
+            return False
+
+        try:
+            start = time.monotonic()
+            while (
+                rclpy.ok()
+                and self._urscript_pub.get_subscription_count() == 0
+                and time.monotonic() - start < 5.0
+            ):
+                time.sleep(0.05)
+
+            if self._urscript_pub.get_subscription_count() == 0:
+                self.get_logger().error(
+                    "No subscriber on "
+                    f"{self.urscript_command_topic}. Check that ur_robot_driver "
+                    "urscript_interface is running."
+                )
+                return False
+
+            self.get_logger().info(
+                "Preparing Robotiq gripper script publisher on "
+                f"{self.urscript_command_topic}"
+            )
+            self._urx_robot = URScriptPublisherRobot(
+                self._urscript_pub,
+                self.get_logger(),
+            )
+            self._urx_gripper = gripper_class(self._urx_robot)
+            if hasattr(self._urx_gripper, "activate_gripper"):
+                self._urx_gripper.activate_gripper()
+                time.sleep(self.gripper_settle_sec)
+            self._urx_gripper_activated = True
+            self.get_logger().info("URX Robotiq gripper backend is ready")
+            return True
+        except Exception as exc:
+            self.get_logger().error(
+                "Failed to initialize URX Robotiq gripper backend: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            self.close_gripper_backend()
+            return False
+
+    def _send_urx_gripper_goal(self, position: float) -> bool:
+        if not self._ensure_urx_gripper():
+            return False
+
+        midpoint = (self.gripper_open_position + self.gripper_closed_position) * 0.5
+        try:
+            if position <= midpoint:
+                self.get_logger().info("Opening Robotiq gripper via URX")
+                self._urx_gripper.open_gripper()
+            else:
+                self.get_logger().info("Closing Robotiq gripper via URX")
+                self._urx_gripper.close_gripper()
+            time.sleep(self.gripper_settle_sec)
+            if self.resend_robot_program_after_gripper:
+                return self._resend_robot_program_after_urscript()
+            return True
+        except Exception as exc:
+            self.get_logger().error(
+                f"URX Robotiq gripper command failed: {type(exc).__name__}: {exc}"
+            )
+            return False
+
+    def _resend_robot_program_after_urscript(self, timeout_sec: float = 10.0) -> bool:
+        if self.resend_robot_program_client is None:
+            self.get_logger().error("resend_robot_program client was not initialized")
+            return False
+
+        if not self.resend_robot_program_client.wait_for_service(timeout_sec=2.0):
+            self.get_logger().error(
+                "Service not available after gripper URScript interrupted External Control: "
+                f"{self.resend_robot_program_service}. Make sure io_and_status_controller is active."
+            )
+            return False
+
+        self.get_logger().warn(
+            "Robotiq URScript interrupts the UR External Control program; "
+            f"resending it via {self.resend_robot_program_service}"
+        )
+        future = self.resend_robot_program_client.call_async(Trigger.Request())
+        start = time.monotonic()
+        while rclpy.ok() and not future.done():
+            if time.monotonic() - start > timeout_sec:
+                self.get_logger().error("Timed out resending the UR robot program")
+                return False
+            time.sleep(0.05)
+
+        result = future.result()
+        if result is None or not result.success:
+            message = "" if result is None else result.message
+            self.get_logger().error(f"Failed to resend UR robot program: {message}")
+            return False
+
+        self.get_logger().info(f"UR robot program resent: {result.message}")
+        time.sleep(1.0)
+        return True
+
+    def close_gripper_backend(self):
+        if self._urx_robot is not None:
+            try:
+                self._urx_robot.close()
+            except Exception as exc:
+                self.get_logger().warn(
+                    f"Failed to close URX gripper robot connection cleanly: {exc}"
+                )
+        self._urx_robot = None
+        self._urx_gripper = None
+        self._urx_gripper_activated = False
+
+    def _send_gripper_goal(
+        self,
+        position: float,
+        max_effort: float = 100.0,
+        timeout_sec: float = 10.0,
+    ) -> bool:
         if not self.use_gripper:
             self.get_logger().info(
                 f"Skipping gripper command because use_gripper is false: position={position:.3f}"
             )
             return True
+
+        if self.gripper_backend == "urx":
+            return self._send_urx_gripper_goal(position)
+
+        if self.gripper_backend != "action":
+            self.get_logger().error(
+                f"Unsupported gripper_backend '{self.gripper_backend}'. Use 'urx' or 'action'."
+            )
+            return False
+
+        if self.gripper_client is None:
+            self.get_logger().error("Gripper action client was not initialized")
+            return False
 
         if not self.gripper_client.wait_for_server(timeout_sec=5.0):
             self.get_logger().error(
@@ -612,10 +832,19 @@ class RealClickPickPlace(Node):
                 self.camera_offset_xyzrpy
             )
 
+            point_in_camera = (
+                sample_point.point.x,
+                sample_point.point.y,
+                sample_point.point.z - 0.2,
+            )
+            point_rotated_to_tcp = self.rotate_vector_rpy(
+                point_in_camera,
+                (camera_roll, camera_pitch, camera_yaw),
+            )
             point_in_tcp = (
-                camera_x + sample_point.point.x,
-                camera_y + sample_point.point.y,
-                camera_z + sample_point.point.z-0.2,
+                camera_x + point_rotated_to_tcp[0],
+                camera_y + point_rotated_to_tcp[1],
+                camera_z + point_rotated_to_tcp[2],
             )
             point_base_rotated = rotate_vector(
                 point_in_tcp,
@@ -646,6 +875,7 @@ class RealClickPickPlace(Node):
             self.get_logger().warn(
                 "Transformed sample point using TCP-frame camera offset: "
                 f"tcp_offset=({point_in_tcp[0]:.3f}, {point_in_tcp[1]:.3f}, {point_in_tcp[2]:.3f}), "
+                f"camera_rpy=({camera_roll:.3f}, {camera_pitch:.3f}, {camera_yaw:.3f}), "
                 f"camera=({sample_point.point.x:.3f}, {sample_point.point.y:.3f}, {sample_point.point.z:.3f}), "
                 f"{self._motion_frame}=({point_base[0]:.3f}, {point_base[1]:.3f}, {point_base[2]:.3f})"
             )
@@ -906,7 +1136,9 @@ class RealClickPickPlace(Node):
             return False
 
         # Open gripper
-        if not self._send_gripper_goal(position=0.0, max_effort=100.0):
+        if not self._send_gripper_goal(
+            position=self.gripper_open_position, max_effort=100.0
+        ):
             return False
 
         # Move to hover
@@ -920,7 +1152,9 @@ class RealClickPickPlace(Node):
             return False
 
         # Close gripper
-        if not self._send_gripper_goal(position=1.0, max_effort=100.0):
+        if not self._send_gripper_goal(
+            position=self.gripper_closed_position, max_effort=100.0
+        ):
             return False
 
         # Lift
@@ -934,9 +1168,17 @@ class RealClickPickPlace(Node):
             return False
 
         # Open gripper
-        if not self._send_gripper_goal(position=0.0, max_effort=100.0):
+        if not self._send_gripper_goal(
+            position=self.gripper_open_position, max_effort=100.0
+        ):
             return False
 
+        # Return to the initial pose so the next clicked point starts from a known state.
+        if not self.move_to_initial_pose():
+            self.get_logger().error("Failed to return to initial pose after place")
+            return False
+
+        self.get_logger().info("Pick-place cycle completed; waiting for next clicked point")
         return True
 
 
@@ -953,6 +1195,7 @@ def main(args=None):
     finally:
         executor.shutdown()
         if node is not None:
+            node.close_gripper_backend()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

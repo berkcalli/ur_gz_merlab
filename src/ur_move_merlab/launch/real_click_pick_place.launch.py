@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
 from launch.substitutions import (
@@ -7,6 +7,7 @@ from launch.substitutions import (
     FindExecutable,
     LaunchConfiguration,
     PathJoinSubstitution,
+    PythonExpression,
 )
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
@@ -21,6 +22,7 @@ def generate_launch_description():
     use_mock_hardware = LaunchConfiguration("use_mock_hardware")
     reverse_ip = LaunchConfiguration("reverse_ip")
     controller_spawner_timeout = LaunchConfiguration("controller_spawner_timeout")
+    update_rate_config_file = LaunchConfiguration("update_rate_config_file")
     launch_rviz = LaunchConfiguration("launch_rviz")
     warehouse_sqlite_path = LaunchConfiguration("warehouse_sqlite_path")
     launch_servo = LaunchConfiguration("launch_servo")
@@ -29,9 +31,15 @@ def generate_launch_description():
         "publish_robot_description_semantic"
     )
     execute_motion = LaunchConfiguration("execute_motion")
+    run_once = LaunchConfiguration("run_once")
+    launch_get_object_pose = LaunchConfiguration("launch_get_object_pose")
     point_cloud_topic = LaunchConfiguration("point_cloud_topic")
     image_topic = LaunchConfiguration("image_topic")
     sample_point_topic = LaunchConfiguration("sample_point_topic")
+    min_valid_depth = LaunchConfiguration("min_valid_depth")
+    depth_search_radius_px = LaunchConfiguration("depth_search_radius_px")
+    depth_debug_window_px = LaunchConfiguration("depth_debug_window_px")
+    point_cloud_depth_axis = LaunchConfiguration("point_cloud_depth_axis")
     target_frame = LaunchConfiguration("target_frame")
     use_robot_pose_for_camera = LaunchConfiguration("use_robot_pose_for_camera")
     camera_offset_xyzrpy = LaunchConfiguration("camera_offset_xyzrpy")
@@ -53,7 +61,16 @@ def generate_launch_description():
     payload_mass = LaunchConfiguration("payload_mass")
     payload_cog = LaunchConfiguration("payload_cog")
     use_gripper = LaunchConfiguration("use_gripper")
+    gripper_backend = LaunchConfiguration("gripper_backend")
+    gripper_robot_ip = LaunchConfiguration("gripper_robot_ip")
+    urscript_command_topic = LaunchConfiguration("urscript_command_topic")
+    resend_robot_program_service = LaunchConfiguration("resend_robot_program_service")
+    resend_robot_program_after_gripper = LaunchConfiguration(
+        "resend_robot_program_after_gripper"
+    )
     gripper_action_name = LaunchConfiguration("gripper_action_name")
+    gripper_open_position = LaunchConfiguration("gripper_open_position")
+    gripper_closed_position = LaunchConfiguration("gripper_closed_position")
     launch_realsense = LaunchConfiguration("launch_realsense")
 
     controllers_file = PathJoinSubstitution(
@@ -73,7 +90,6 @@ def generate_launch_description():
     output_recipe_filename = PathJoinSubstitution(
         [FindPackageShare("ur_robot_driver"), "resources", "rtde_output_recipe.txt"]
     )
-
     robot_description_content = Command(
         [
             PathJoinSubstitution([FindExecutable(name="xacro")]),
@@ -169,6 +185,7 @@ def generate_launch_description():
         package="controller_manager",
         executable="ros2_control_node",
         parameters=[
+            update_rate_config_file,
             ParameterFile(controllers_file, allow_substs=True),
             robot_description,
         ],
@@ -235,6 +252,7 @@ def generate_launch_description():
             {
                 "controllers": [
                     "joint_state_broadcaster",
+                    "io_and_status_controller",
                     "scaled_joint_trajectory_controller",
                     "tcp_pose_broadcaster",
                 ],
@@ -266,31 +284,39 @@ def generate_launch_description():
         ],
     )
 
-    # Note: Robotiq gripper controller needs to be launched separately if not included in UR driver
-    # ros2 launch robotiq_controllers robotiq_controller.launch.py (if available)
-    # or load the controller manually: ros2 control load_controller robotiq_gripper_controller
-
-    realsense_camera = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution(
-                [
-                    FindPackageShare("realsense2_camera"),
-                    "launch",
-                    "rs_launch.py",
-                ]
+    realsense_camera = GroupAction(
+        scoped=True,
+        forwarding=False,
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [
+                            FindPackageShare("realsense2_camera"),
+                            "launch",
+                            "rs_launch.py",
+                        ]
+                    )
+                ),
+                launch_arguments=[
+                    ("camera_name", "camera"),
+                    ("camera_namespace", "camera"),
+                    ("depth_module.depth_profile", "640x480x15"),
+                    ("rgb_camera.color_profile", "640x480x15"),
+                    ("enable_infra", "false"),
+                    ("enable_infra1", "false"),
+                    ("enable_infra2", "false"),
+                    ("enable_gyro", "false"),
+                    ("enable_accel", "false"),
+                    ("enable_motion", "false"),
+                    ("align_depth.enable", "true"),
+                    ("pointcloud.enable", "true"),
+                    ("pointcloud.stream_filter", "2"),
+                    ("pointcloud.allow_no_texture_points", "true"),
+                    ("pointcloud.ordered_pc", "true"),
+                    ("publish_tf", "false"),
+                ],
             )
-        ),
-        launch_arguments=[
-            ("camera_name", "camera"),
-            ("camera_namespace", "camera"),
-            ("depth_module.depth_profile", "640x480x30"),
-            ("rgb_camera.color_profile", "640x480x30"),
-            ("align_depth.enable", "true"),
-            ("pointcloud.enable", "true"),
-            ("pointcloud.stream_filter", "2"),
-            ("pointcloud.allow_no_texture_points", "true"),
-            ("pointcloud.ordered_pc", "true"),
-            ("publish_tf", "false"),
         ],
         condition=IfCondition(launch_realsense),
     )
@@ -299,11 +325,16 @@ def generate_launch_description():
         package="ur_move_merlab",
         executable="get_object_pose",
         output="log",
+        condition=IfCondition(launch_get_object_pose),
         parameters=[
             {
                 "point_cloud_topic": point_cloud_topic,
                 "image_topic": image_topic,
                 "sample_point_topic": sample_point_topic,
+                "min_valid_depth": min_valid_depth,
+                "depth_search_radius_px": depth_search_radius_px,
+                "depth_debug_window_px": depth_debug_window_px,
+                "point_cloud_depth_axis": point_cloud_depth_axis,
             }
         ],
     )
@@ -315,6 +346,7 @@ def generate_launch_description():
         parameters=[
             {
                 "execute_motion": execute_motion,
+                "run_once": run_once,
                 "sample_point_topic": sample_point_topic,
                 "target_frame": target_frame,
                 "use_robot_pose_for_camera": use_robot_pose_for_camera,
@@ -337,7 +369,14 @@ def generate_launch_description():
                 "payload_mass": payload_mass,
                 "payload_cog": payload_cog,
                 "use_gripper": use_gripper,
+                "gripper_backend": gripper_backend,
+                "gripper_robot_ip": gripper_robot_ip,
+                "urscript_command_topic": urscript_command_topic,
+                "resend_robot_program_service": resend_robot_program_service,
+                "resend_robot_program_after_gripper": resend_robot_program_after_gripper,
                 "gripper_action_name": gripper_action_name,
+                "gripper_open_position": gripper_open_position,
+                "gripper_closed_position": gripper_closed_position,
             }
         ],
     )
@@ -386,6 +425,17 @@ def generate_launch_description():
                 description="Timeout for controller spawner startup.",
             ),
             DeclareLaunchArgument(
+                "update_rate_config_file",
+                default_value=PathJoinSubstitution(
+                    [
+                        FindPackageShare("ur_robot_driver"),
+                        "config",
+                        PythonExpression(["'", ur_type, "_update_rate.yaml'"]),
+                    ]
+                ),
+                description="UR controller manager update-rate YAML file.",
+            ),
+            DeclareLaunchArgument(
                 "warehouse_sqlite_path",
                 default_value="/tmp/warehouse_ros.sqlite",
                 description="Path where MoveIt should store the warehouse database.",
@@ -416,9 +466,19 @@ def generate_launch_description():
                 description="Set true to allow real robot motion. False logs planned poses only.",
             ),
             DeclareLaunchArgument(
+                "run_once",
+                default_value="false",
+                description="Stop accepting clicked points after one successful pick-place cycle.",
+            ),
+            DeclareLaunchArgument(
                 "launch_realsense",
                 default_value="true",
                 description="Launch the RealSense camera node.",
+            ),
+            DeclareLaunchArgument(
+                "launch_get_object_pose",
+                default_value="true",
+                description="Launch the image click to PointStamped node.",
             ),
             DeclareLaunchArgument(
                 "point_cloud_topic",
@@ -427,13 +487,33 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "image_topic",
-                default_value="/camera/camera/color/image_raw",
-                description="RealSense color image topic used for clicking.",
+                default_value="/camera/camera/aligned_depth_to_color/image_raw",
+                description="RealSense aligned depth-to-color image topic used for clicking.",
             ),
             DeclareLaunchArgument(
                 "sample_point_topic",
                 default_value="/sample_point",
                 description="Clicked 3D point topic published by get_object_pose.",
+            ),
+            DeclareLaunchArgument(
+                "min_valid_depth",
+                default_value="0.05",
+                description="Minimum accepted clicked point depth/range in meters.",
+            ),
+            DeclareLaunchArgument(
+                "depth_search_radius_px",
+                default_value="8",
+                description="Pixel radius used to find a nearby valid depth sample around the clicked pixel.",
+            ),
+            DeclareLaunchArgument(
+                "depth_debug_window_px",
+                default_value="20",
+                description="Pixel radius used for clicked-point depth diagnostics when no valid sample is found.",
+            ),
+            DeclareLaunchArgument(
+                "point_cloud_depth_axis",
+                default_value="z",
+                description="Point cloud depth/range axis used for clicked-point validation: x, y, z, or range.",
             ),
             DeclareLaunchArgument(
                 "target_frame",
@@ -447,8 +527,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "camera_offset_xyzrpy",
-                default_value="[0.12, 0.02, 0.0, 0.0, 0.0, 0.0]",
-                description="Camera pose relative to tool0 as [x, y, z, roll, pitch, yaw]. Default is camera origin 8 cm along tool0 +X.",
+                default_value="[0.12, -0.005, 0.0, 0.0, 0.0, 1.57079632679]",
+                description="Camera pose relative to tool0 as [x, y, z, roll, pitch, yaw]. Default includes a +90 degree yaw about tool0 +Z.",
             ),
             DeclareLaunchArgument(
                 "camera_points_are_optical_frame",
@@ -541,9 +621,44 @@ def generate_launch_description():
                 description="Send Robotiq gripper commands during pick-place.",
             ),
             DeclareLaunchArgument(
+                "gripper_backend",
+                default_value="urx",
+                description="Gripper control backend: urx for UR-controller Robotiq scripts, or action for a ROS GripperCommand action server.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_robot_ip",
+                default_value=robot_ip,
+                description="UR controller IP address kept for compatibility with older direct-URX gripper wiring.",
+            ),
+            DeclareLaunchArgument(
+                "urscript_command_topic",
+                default_value="/urscript_interface/script_command",
+                description="std_msgs/String topic consumed by ur_robot_driver urscript_interface for Robotiq URScript commands.",
+            ),
+            DeclareLaunchArgument(
+                "resend_robot_program_service",
+                default_value="/io_and_status_controller/resend_robot_program",
+                description="Service used to restart UR External Control after an interrupting Robotiq URScript command.",
+            ),
+            DeclareLaunchArgument(
+                "resend_robot_program_after_gripper",
+                default_value="true",
+                description="Call resend_robot_program after each URScript gripper command.",
+            ),
+            DeclareLaunchArgument(
                 "gripper_action_name",
                 default_value="/robotiq_gripper_controller/gripper_cmd",
-                description="Gripper action server name.",
+                description="Gripper action server name when gripper_backend:=action.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_open_position",
+                default_value="0.0",
+                description="Robotiq gripper open command position.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_closed_position",
+                default_value="0.8",
+                description="Robotiq gripper closed command position.",
             ),
             dashboard_client,
             robot_state_helper,
