@@ -45,6 +45,7 @@ def generate_launch_description():
     run_once = LaunchConfiguration("run_once")
     launch_real_click_pick_place = LaunchConfiguration("launch_real_click_pick_place")
     launch_real_pc_pick_place = LaunchConfiguration("launch_real_pc_pick_place")
+    launch_real_yolo_pc_pick_place = LaunchConfiguration("launch_real_yolo_pc_pick_place")
     launch_get_object_pose = LaunchConfiguration("launch_get_object_pose")
     point_cloud_topic = LaunchConfiguration("point_cloud_topic")
     image_topic = LaunchConfiguration("image_topic")
@@ -106,6 +107,36 @@ def generate_launch_description():
     pc_minimize_symmetric_grasp_rotation = LaunchConfiguration(
         "pc_minimize_symmetric_grasp_rotation"
     )
+    yolo_model_path = LaunchConfiguration("yolo_model_path")
+    yolo_imgsz = LaunchConfiguration("yolo_imgsz")
+    yolo_conf = LaunchConfiguration("yolo_conf")
+    yolo_iou = LaunchConfiguration("yolo_iou")
+    yolo_class_names = LaunchConfiguration("yolo_class_names")
+    yolo_allowed_classes = LaunchConfiguration("yolo_allowed_classes")
+    yolo_box_padding_px = LaunchConfiguration("yolo_box_padding_px")
+    yolo_min_points_in_box = LaunchConfiguration("yolo_min_points_in_box")
+    yolo_grasp_planner = LaunchConfiguration("yolo_grasp_planner")
+    yolo_local_base_percentile = LaunchConfiguration("yolo_local_base_percentile")
+    yolo_max_local_height = LaunchConfiguration("yolo_max_local_height")
+    yolo_use_ransac_table_height = LaunchConfiguration("yolo_use_ransac_table_height")
+    yolo_prefer_high_confidence = LaunchConfiguration("yolo_prefer_high_confidence")
+    parallel_jaw_angle_samples = LaunchConfiguration("parallel_jaw_angle_samples")
+    parallel_jaw_line_samples = LaunchConfiguration("parallel_jaw_line_samples")
+    parallel_jaw_min_width = LaunchConfiguration("parallel_jaw_min_width")
+    parallel_jaw_max_width = LaunchConfiguration("parallel_jaw_max_width")
+    parallel_jaw_contact_band = LaunchConfiguration("parallel_jaw_contact_band")
+    parallel_jaw_line_band = LaunchConfiguration("parallel_jaw_line_band")
+    thin_object_grasp_enabled = LaunchConfiguration("thin_object_grasp_enabled")
+    thin_object_height_threshold = LaunchConfiguration("thin_object_height_threshold")
+    thin_object_table_clearance = LaunchConfiguration("thin_object_table_clearance")
+    robot_speed_scaling = LaunchConfiguration("robot_speed_scaling")
+    robot_acceleration_scaling = LaunchConfiguration("robot_acceleration_scaling")
+    yolo_grasp_marker_topic = LaunchConfiguration("yolo_grasp_marker_topic")
+    class_place_mode = LaunchConfiguration("class_place_mode")
+    glass_place_translation = LaunchConfiguration("glass_place_translation")
+    paper_place_translation = LaunchConfiguration("paper_place_translation")
+    metal_place_translation = LaunchConfiguration("metal_place_translation")
+    plastic_place_translation = LaunchConfiguration("plastic_place_translation")
 
     controllers_file = PathJoinSubstitution(
         [
@@ -488,6 +519,99 @@ def generate_launch_description():
         ],
     )
 
+    real_yolo_pc_pick_place = Node(
+        package="ur_move_merlab",
+        executable="real_yolo_pc_pick_place",
+        output="screen",
+        emulate_tty=True,
+        condition=IfCondition(launch_real_yolo_pc_pick_place),
+        parameters=[
+            {
+                "execute_motion": execute_motion,
+                "run_once": run_once,
+                "point_cloud_topic": point_cloud_topic,
+                "image_topic": "/camera/camera/color/image_raw",
+                "target_frame": target_frame,
+                "use_robot_pose_for_camera": use_robot_pose_for_camera,
+                "camera_offset_xyzrpy": camera_offset_xyzrpy,
+                "camera_points_are_optical_frame": camera_points_are_optical_frame,
+                "tcp_pose_topic": tcp_pose_topic,
+                "move_to_initial_pose_on_startup": move_to_initial_pose_on_startup,
+                "initial_pose_xyzrpy": initial_pose_xyzrpy,
+                "initial_pose_frame": initial_pose_frame,
+                "initial_pose_rotation_format": initial_pose_rotation_format,
+                "initial_pose_delay_sec": initial_pose_delay_sec,
+                "initial_pose_ready_timeout_sec": initial_pose_ready_timeout_sec,
+                "initial_pose_position_tolerance": initial_pose_position_tolerance,
+                "initial_pose_orientation_tolerance": initial_pose_orientation_tolerance,
+                "approach_offset_z": approach_offset_z,
+                "grasp_offset_z": grasp_offset_z,
+                "lift_distance_z": lift_distance_z,
+                "enforce_workspace_bounds": enforce_workspace_bounds,
+                "tcp_xyzrpy": tcp_xyzrpy,
+                "payload_mass": payload_mass,
+                "payload_cog": payload_cog,
+                "use_gripper": use_gripper,
+                "gripper_backend": gripper_backend,
+                "gripper_robot_ip": gripper_robot_ip,
+                "urscript_command_topic": urscript_command_topic,
+                "resend_robot_program_service": resend_robot_program_service,
+                "resend_robot_program_after_gripper": resend_robot_program_after_gripper,
+                "gripper_action_name": gripper_action_name,
+                "gripper_open_position": gripper_open_position,
+                "gripper_closed_position": gripper_closed_position,
+                "pipeline_start_delay_sec": pc_pipeline_start_delay_sec,
+                "max_objects": pc_max_objects,
+                "voxel_leaf_size": pc_voxel_leaf_size,
+                "plane_distance_threshold": pc_plane_distance_threshold,
+                "cluster_tolerance": pc_cluster_tolerance,
+                "object_min_height": pc_object_min_height,
+                "object_max_height": pc_object_max_height,
+                "gripper_closing_axis": pc_gripper_closing_axis,
+                "table_min_x": pc_table_min_x,
+                "table_max_x": pc_table_max_x,
+                "table_min_y": pc_table_min_y,
+                "table_max_y": pc_table_max_y,
+                "display_grasp": pc_display_grasp,
+                "display_plane_debug": pc_display_plane_debug,
+                "publish_grasp_markers": pc_publish_grasp_markers,
+                "grasp_marker_topic": yolo_grasp_marker_topic,
+                "publish_camera_tf_for_rviz": pc_publish_camera_tf_for_rviz,
+                "camera_tf_child_frame": pc_camera_tf_child_frame,
+                "minimize_symmetric_grasp_rotation": pc_minimize_symmetric_grasp_rotation,
+                "yolo_model_path": yolo_model_path,
+                "yolo_imgsz": yolo_imgsz,
+                "yolo_conf": yolo_conf,
+                "yolo_iou": yolo_iou,
+                "yolo_class_names": yolo_class_names,
+                "yolo_allowed_classes": yolo_allowed_classes,
+                "yolo_box_padding_px": yolo_box_padding_px,
+                "yolo_min_points_in_box": yolo_min_points_in_box,
+                "yolo_grasp_planner": yolo_grasp_planner,
+                "yolo_local_base_percentile": yolo_local_base_percentile,
+                "yolo_max_local_height": yolo_max_local_height,
+                "yolo_use_ransac_table_height": yolo_use_ransac_table_height,
+                "yolo_prefer_high_confidence": yolo_prefer_high_confidence,
+                "parallel_jaw_angle_samples": parallel_jaw_angle_samples,
+                "parallel_jaw_line_samples": parallel_jaw_line_samples,
+                "parallel_jaw_min_width": parallel_jaw_min_width,
+                "parallel_jaw_max_width": parallel_jaw_max_width,
+                "parallel_jaw_contact_band": parallel_jaw_contact_band,
+                "parallel_jaw_line_band": parallel_jaw_line_band,
+                "thin_object_grasp_enabled": thin_object_grasp_enabled,
+                "thin_object_height_threshold": thin_object_height_threshold,
+                "thin_object_table_clearance": thin_object_table_clearance,
+                "robot_speed_scaling": robot_speed_scaling,
+                "robot_acceleration_scaling": robot_acceleration_scaling,
+                "class_place_mode": class_place_mode,
+                "glass_place_translation": glass_place_translation,
+                "paper_place_translation": paper_place_translation,
+                "metal_place_translation": metal_place_translation,
+                "plastic_place_translation": plastic_place_translation,
+            }
+        ],
+    )
+
     return LaunchDescription(
         [
             SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", "1"),
@@ -614,6 +738,11 @@ def generate_launch_description():
                 description="Launch the real point-cloud grasp detection pick-place node.",
             ),
             DeclareLaunchArgument(
+                "launch_real_yolo_pc_pick_place",
+                default_value="false",
+                description="Launch the YOLO-guided real point-cloud pick-place node.",
+            ),
+            DeclareLaunchArgument(
                 "launch_realsense",
                 default_value="true",
                 description="Launch the RealSense camera node.",
@@ -717,6 +846,156 @@ def generate_launch_description():
                 "pc_minimize_symmetric_grasp_rotation",
                 default_value="true",
                 description="Choose the 180-degree equivalent grasp orientation that is closest to the current TCP orientation.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_model_path",
+                default_value="src/RecyclingRobot/Yolo/best.pt",
+                description="Path to the trained Ultralytics YOLO detection model.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_imgsz",
+                default_value="640",
+                description="YOLO inference image size.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_conf",
+                default_value="0.25",
+                description="YOLO confidence threshold.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_iou",
+                default_value="0.45",
+                description="YOLO NMS IoU threshold.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_class_names",
+                default_value="['glass', 'metal', 'paper', 'plastic']",
+                description="Fallback class names by YOLO class index.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_allowed_classes",
+                default_value="['glass', 'paper', 'metal', 'plastic']",
+                description="YOLO class names allowed for grasping.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_box_padding_px",
+                default_value="4.0",
+                description="Pixel padding applied around each YOLO box before filtering point-cloud samples.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_min_points_in_box",
+                default_value="35",
+                description="Minimum above-table point-cloud samples required inside a YOLO box.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_grasp_planner",
+                default_value="pca",
+                description="YOLO grasp planner: pca, bbox_narrow_side, or parallel_jaw_fit.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_local_base_percentile",
+                default_value="5.0",
+                description="Percentile of YOLO-box point Z values used as the local support/base height.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_max_local_height",
+                default_value="0.50",
+                description="Maximum point height above the YOLO-box local base kept for grasp fitting.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_use_ransac_table_height",
+                default_value="true",
+                description="Use a RANSAC table plane as the Z reference for thin-object grasp clearance.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_prefer_high_confidence",
+                default_value="true",
+                description="Choose detections by YOLO confidence before point-cloud grasp score.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_angle_samples",
+                default_value="18",
+                description="Number of XY grasp-axis angles sampled by yolo_grasp_planner:=parallel_jaw_fit.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_line_samples",
+                default_value="5",
+                description="Number of lateral line offsets sampled per angle by yolo_grasp_planner:=parallel_jaw_fit.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_min_width",
+                default_value="0.005",
+                description="Minimum object width, in meters, accepted by the parallel-jaw fit planner.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_max_width",
+                default_value="0.085",
+                description="Maximum object width, in meters, accepted by the parallel-jaw fit planner.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_contact_band",
+                default_value="0.012",
+                description="Meters around each candidate jaw contact used to score opposing surface support.",
+            ),
+            DeclareLaunchArgument(
+                "parallel_jaw_line_band",
+                default_value="0.030",
+                description="Half-width, in meters, of the point strip scored around each candidate grasp line.",
+            ),
+            DeclareLaunchArgument(
+                "thin_object_grasp_enabled",
+                default_value="true",
+                description="Clamp grasp depth for very thin YOLO-detected objects.",
+            ),
+            DeclareLaunchArgument(
+                "thin_object_height_threshold",
+                default_value="0.035",
+                description="Objects below this local height use the thin-object table-clearance grasp depth.",
+            ),
+            DeclareLaunchArgument(
+                "thin_object_table_clearance",
+                default_value="0.005",
+                description="TCP Z clearance above the local support height for thin-object grasps.",
+            ),
+            DeclareLaunchArgument(
+                "robot_speed_scaling",
+                default_value="0.1",
+                description="MoveIt max velocity scaling factor for YOLO pick-place motions, in [0.0, 1.0].",
+            ),
+            DeclareLaunchArgument(
+                "robot_acceleration_scaling",
+                default_value="0.2",
+                description="MoveIt max acceleration scaling factor for YOLO pick-place motions, in [0.0, 1.0].",
+            ),
+            DeclareLaunchArgument(
+                "yolo_grasp_marker_topic",
+                default_value="/real_yolo_pc_pick_place/grasp_markers",
+                description="MarkerArray topic for YOLO-guided point-cloud grasp visualization.",
+            ),
+            DeclareLaunchArgument(
+                "class_place_mode",
+                default_value="translation",
+                description="Interpret class place targets as relative translations or absolute base-frame XYZs: translation or absolute.",
+            ),
+            DeclareLaunchArgument(
+                "glass_place_translation",
+                default_value="[0.25, -0.18, 0.0]",
+                description="Glass place target. Relative translation by default; absolute XYZ when class_place_mode:=absolute.",
+            ),
+            DeclareLaunchArgument(
+                "paper_place_translation",
+                default_value="[0.25, -0.06, 0.0]",
+                description="Paper place target. Relative translation by default; absolute XYZ when class_place_mode:=absolute.",
+            ),
+            DeclareLaunchArgument(
+                "metal_place_translation",
+                default_value="[0.25, 0.06, 0.0]",
+                description="Metal place target. Relative translation by default; absolute XYZ when class_place_mode:=absolute.",
+            ),
+            DeclareLaunchArgument(
+                "plastic_place_translation",
+                default_value="[0.25, 0.18, 0.0]",
+                description="Plastic place target. Relative translation by default; absolute XYZ when class_place_mode:=absolute.",
             ),
             DeclareLaunchArgument(
                 "point_cloud_topic",
@@ -895,7 +1174,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "gripper_closed_position",
-                default_value="0.8",
+                default_value="0.5",
                 description="Robotiq gripper closed command position.",
             ),
             dashboard_client,
@@ -912,6 +1191,7 @@ def generate_launch_description():
                     get_object_pose,
                     real_click_pick_place,
                     real_pc_pick_place,
+                    real_yolo_pc_pick_place,
                 ],
             ),
         ]

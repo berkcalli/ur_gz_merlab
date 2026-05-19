@@ -35,8 +35,8 @@ from ur_move_merlab.real_click_pick_place import RealClickPickPlace
 
 
 class RealPointCloudPickPlace(RealClickPickPlace):
-    def __init__(self):
-        super().__init__("real_pc_pick_place")
+    def __init__(self, node_name="real_pc_pick_place"):
+        super().__init__(node_name)
         self.declare_parameter("point_cloud_topic", "/camera/camera/depth/color/points")
         self.declare_parameter("image_topic", "/camera/camera/color/image_raw")
         self.declare_parameter("cloud_timeout_sec", 30.0)
@@ -64,10 +64,10 @@ class RealPointCloudPickPlace(RealClickPickPlace):
         self.declare_parameter("table_min_y", -0.45)
         self.declare_parameter("table_max_y", 0.45)
         self.declare_parameter("display_grasp", True)
-        self.declare_parameter("display_grasp_wait_sec", 2.0)
+        self.declare_parameter("display_grasp_wait_sec", 0.1)
         self.declare_parameter("display_window_name", "real_pc_pick_place_grasp")
         self.declare_parameter("display_plane_debug", True)
-        self.declare_parameter("display_plane_debug_wait_sec", 5.0)
+        self.declare_parameter("display_plane_debug_wait_sec", 0.1)
         self.declare_parameter("display_plane_window_name", "real_pc_pick_place_plane")
         self.declare_parameter("publish_grasp_markers", True)
         self.declare_parameter("grasp_marker_topic", "/real_pc_pick_place/grasp_markers")
@@ -830,7 +830,7 @@ class RealPointCloudPickPlace(RealClickPickPlace):
         if not self._compute_and_execute_cartesian_path(grasp_pose):
             self.get_logger().error("Failed to move to grasp pose")
             return False
-        if not self._send_gripper_goal(self.gripper_closed_position, max_effort=100.0):
+        if not self._send_gripper_goal(self.gripper_closed_position, max_effort=50.0):
             return False
         if not self._compute_and_execute_cartesian_path(lift_pose):
             self.get_logger().error("Failed to move to lift pose")
