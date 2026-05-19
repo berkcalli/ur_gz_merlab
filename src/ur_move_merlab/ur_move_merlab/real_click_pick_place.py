@@ -95,8 +95,8 @@ def float_list_from_parameter(value, parameter_name):
 
 
 class RealClickPickPlace(Node):
-    def __init__(self):
-        super().__init__("real_click_pick_place")
+    def __init__(self, node_name="real_click_pick_place"):
+        super().__init__(node_name)
         self.get_logger().info("Initializing RealClickPickPlace node")
         self.declare_parameter("sample_point_topic", "/sample_point")
         self.declare_parameter("target_frame", "base_link")
@@ -134,7 +134,7 @@ class RealClickPickPlace(Node):
         self.declare_parameter("enforce_workspace_bounds", True)
         self.declare_parameter("controller_name", "scaled_joint_trajectory_controller")
         self.declare_parameter("move_acc", 0.2)
-        self.declare_parameter("move_vel", 0.03)
+        self.declare_parameter("move_vel", 0.1)
         self.declare_parameter("tool_orientation_rpy", [0.041, -3.19, -0.113])
         self.declare_parameter("workspace_min", [-0.8, -0.6, -0.1])
         self.declare_parameter("workspace_max", [0.8, 0.6, 0.7])

@@ -654,6 +654,7 @@ def make_grasp_from_cluster(
     top_surface_thickness,
     min_top_surface_points,
     target_frame,
+    gripper_closing_axis="x",
 ):
     top_height = float(np.max(heights))
     top_mask = heights >= top_height - top_surface_thickness
@@ -670,15 +671,25 @@ def make_grasp_from_cluster(
     in_plane_indices = [
         index for index in range(eigenvectors.shape[1]) if index != normal_axis_index
     ]
-    grasp_axis_index = min(in_plane_indices, key=lambda index: eigenvalues[index])
-    grasp_axis = eigenvectors[:, grasp_axis_index]
-    grasp_axis = project_onto_plane(grasp_axis, plane_normal)
+    short_axis_index = min(in_plane_indices, key=lambda index: eigenvalues[index])
+    long_axis_index = max(in_plane_indices, key=lambda index: eigenvalues[index])
+    short_axis = project_onto_plane(eigenvectors[:, short_axis_index], plane_normal)
+    long_axis = project_onto_plane(eigenvectors[:, long_axis_index], plane_normal)
+    if short_axis is None or long_axis is None:
+        return None
+    grasp_axis = short_axis
     if grasp_axis is None:
         return None
     if grasp_axis[0] < 0.0:
         grasp_axis = -grasp_axis
+    if long_axis[0] < 0.0:
+        long_axis = -long_axis
 
-    orientation = top_down_axis_quaternion(grasp_axis, plane_normal)
+    orientation = top_down_closing_axis_quaternion(
+        grasp_axis,
+        plane_normal,
+        gripper_closing_axis,
+    )
 
     pose = PoseStamped()
     pose.header.frame_id = target_frame
@@ -692,16 +703,90 @@ def make_grasp_from_cluster(
 
     table_z = table_z_at_xy(centroid[0], centroid[1], plane_normal, plane_offset)
     planar_extent = np.ptp(top_points @ grasp_axis)
+    short_extent = float(np.ptp(top_points @ short_axis))
+    long_extent = float(np.ptp(top_points @ long_axis))
+    finger_points, finger_pixels = planned_finger_points(
+        top_points,
+        top_pixels,
+        centroid,
+        grasp_axis,
+    )
     score = float(top_points.shape[0]) + 100.0 * float(planar_extent)
     return {
         "pose": pose,
         "grasp_axis": grasp_axis,
+        "long_axis": long_axis,
+        "short_axis": short_axis,
+        "short_extent": short_extent,
+        "long_extent": long_extent,
+        "gripper_closing_axis": gripper_closing_axis,
         "score": score,
         "top_point_count": top_points.shape[0],
         "top_pixels": top_pixels,
+        "finger_points": finger_points,
+        "finger_pixels": finger_pixels,
         "table_z": table_z,
         "height_above_table": top_height,
     }
+
+
+def planned_finger_points(top_points, top_pixels, centroid, grasp_axis):
+    if top_points.shape[0] < 2 or top_pixels.shape[0] < 2:
+        return None, None
+
+    centered = top_points - centroid
+    projections = centered @ grasp_axis
+    low, high = np.percentile(projections, [5.0, 95.0])
+    if high <= low:
+        low = float(np.min(projections))
+        high = float(np.max(projections))
+
+    finger_points = np.array(
+        [
+            centroid + low * grasp_axis,
+            centroid + high * grasp_axis,
+        ],
+        dtype=np.float32,
+    )
+
+    pixel_axis = pca_pixel_axis(top_pixels)
+    if pixel_axis is None:
+        low_index = int(np.argmin(projections))
+        high_index = int(np.argmax(projections))
+        return finger_points, np.array(
+            [top_pixels[low_index], top_pixels[high_index]],
+            dtype=np.float32,
+        )
+
+    pixel_center = np.mean(top_pixels, axis=0)
+    pixel_projections = (top_pixels - pixel_center) @ pixel_axis
+    pixel_low, pixel_high = np.percentile(pixel_projections, [5.0, 95.0])
+    if pixel_high <= pixel_low:
+        pixel_low = float(np.min(pixel_projections))
+        pixel_high = float(np.max(pixel_projections))
+
+    finger_pixels = np.array(
+        [
+            pixel_center + pixel_low * pixel_axis,
+            pixel_center + pixel_high * pixel_axis,
+        ],
+        dtype=np.float32,
+    )
+    return finger_points, finger_pixels
+
+
+def pca_pixel_axis(pixels):
+    if pixels.shape[0] < 2:
+        return None
+
+    centered = pixels.astype(np.float32) - np.mean(pixels, axis=0)
+    covariance = centered.T @ centered / max(1, pixels.shape[0] - 1)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    axis = eigenvectors[:, int(np.argmin(eigenvalues))]
+    norm = np.linalg.norm(axis)
+    if norm < 1e-9:
+        return None
+    return axis / norm
 
 
 def draw_grasp_rectangle(image, top_pixels):
@@ -880,11 +965,35 @@ def table_z_at_xy(x, y, normal, offset):
 
 
 def top_down_axis_quaternion(major_axis, plane_normal):
-    x_axis = major_axis / np.linalg.norm(major_axis)
+    return top_down_closing_axis_quaternion(major_axis, plane_normal, "x")
+
+
+def top_down_closing_axis_quaternion(closing_axis, plane_normal, gripper_closing_axis):
+    closing_axis = closing_axis / np.linalg.norm(closing_axis)
     z_axis = -plane_normal / np.linalg.norm(plane_normal)
-    y_axis = np.cross(z_axis, x_axis)
-    y_axis = y_axis / np.linalg.norm(y_axis)
-    x_axis = np.cross(y_axis, z_axis)
+    gripper_closing_axis = str(gripper_closing_axis).lower()
+
+    if gripper_closing_axis in ("y", "+y"):
+        y_axis = closing_axis
+        x_axis = np.cross(y_axis, z_axis)
+        x_axis = x_axis / np.linalg.norm(x_axis)
+        y_axis = np.cross(z_axis, x_axis)
+    elif gripper_closing_axis == "-y":
+        y_axis = -closing_axis
+        x_axis = np.cross(y_axis, z_axis)
+        x_axis = x_axis / np.linalg.norm(x_axis)
+        y_axis = np.cross(z_axis, x_axis)
+    elif gripper_closing_axis == "-x":
+        x_axis = -closing_axis
+        y_axis = np.cross(z_axis, x_axis)
+        y_axis = y_axis / np.linalg.norm(y_axis)
+        x_axis = np.cross(y_axis, z_axis)
+    else:
+        x_axis = closing_axis
+        y_axis = np.cross(z_axis, x_axis)
+        y_axis = y_axis / np.linalg.norm(y_axis)
+        x_axis = np.cross(y_axis, z_axis)
+
     rotation = np.column_stack((x_axis, y_axis, z_axis))
     return quaternion_from_matrix(rotation)
 

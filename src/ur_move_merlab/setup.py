@@ -34,6 +34,7 @@ setup(
             'pick_and_lift_pc_processing = ur_move_merlab.pick_and_lift_pc_processing:main',
             'get_object_pose = ur_move_merlab.get_object_pose:main',
             'real_click_pick_place = ur_move_merlab.real_click_pick_place:main',
+            'real_pc_pick_place = ur_move_merlab.real_pc_pick_place:main',
             'ensure_ur_controllers = ur_move_merlab.ensure_ur_controllers:main',
             'ur_test_node = ur_move_merlab.ur_test_node:main',
         ],

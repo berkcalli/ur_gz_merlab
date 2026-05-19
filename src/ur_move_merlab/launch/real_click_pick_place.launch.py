@@ -1,6 +1,12 @@
-from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    GroupAction,
+    IncludeLaunchDescription,
+    SetEnvironmentVariable,
+    TimerAction,
+)
 from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
 from launch.substitutions import (
     Command,
@@ -23,6 +29,11 @@ def generate_launch_description():
     reverse_ip = LaunchConfiguration("reverse_ip")
     controller_spawner_timeout = LaunchConfiguration("controller_spawner_timeout")
     update_rate_config_file = LaunchConfiguration("update_rate_config_file")
+    ros2_control_log_level = LaunchConfiguration("ros2_control_log_level")
+    move_group_log_level = LaunchConfiguration("move_group_log_level")
+    urscript_interface_log_level = LaunchConfiguration("urscript_interface_log_level")
+    ensure_ur_controllers_log_level = LaunchConfiguration("ensure_ur_controllers_log_level")
+    get_object_pose_log_level = LaunchConfiguration("get_object_pose_log_level")
     launch_rviz = LaunchConfiguration("launch_rviz")
     warehouse_sqlite_path = LaunchConfiguration("warehouse_sqlite_path")
     launch_servo = LaunchConfiguration("launch_servo")
@@ -32,6 +43,8 @@ def generate_launch_description():
     )
     execute_motion = LaunchConfiguration("execute_motion")
     run_once = LaunchConfiguration("run_once")
+    launch_real_click_pick_place = LaunchConfiguration("launch_real_click_pick_place")
+    launch_real_pc_pick_place = LaunchConfiguration("launch_real_pc_pick_place")
     launch_get_object_pose = LaunchConfiguration("launch_get_object_pose")
     point_cloud_topic = LaunchConfiguration("point_cloud_topic")
     image_topic = LaunchConfiguration("image_topic")
@@ -72,6 +85,27 @@ def generate_launch_description():
     gripper_open_position = LaunchConfiguration("gripper_open_position")
     gripper_closed_position = LaunchConfiguration("gripper_closed_position")
     launch_realsense = LaunchConfiguration("launch_realsense")
+    pc_pipeline_start_delay_sec = LaunchConfiguration("pc_pipeline_start_delay_sec")
+    pc_max_objects = LaunchConfiguration("pc_max_objects")
+    pc_voxel_leaf_size = LaunchConfiguration("pc_voxel_leaf_size")
+    pc_plane_distance_threshold = LaunchConfiguration("pc_plane_distance_threshold")
+    pc_cluster_tolerance = LaunchConfiguration("pc_cluster_tolerance")
+    pc_object_min_height = LaunchConfiguration("pc_object_min_height")
+    pc_object_max_height = LaunchConfiguration("pc_object_max_height")
+    pc_gripper_closing_axis = LaunchConfiguration("pc_gripper_closing_axis")
+    pc_table_min_x = LaunchConfiguration("pc_table_min_x")
+    pc_table_max_x = LaunchConfiguration("pc_table_max_x")
+    pc_table_min_y = LaunchConfiguration("pc_table_min_y")
+    pc_table_max_y = LaunchConfiguration("pc_table_max_y")
+    pc_display_grasp = LaunchConfiguration("pc_display_grasp")
+    pc_display_plane_debug = LaunchConfiguration("pc_display_plane_debug")
+    pc_publish_grasp_markers = LaunchConfiguration("pc_publish_grasp_markers")
+    pc_grasp_marker_topic = LaunchConfiguration("pc_grasp_marker_topic")
+    pc_publish_camera_tf_for_rviz = LaunchConfiguration("pc_publish_camera_tf_for_rviz")
+    pc_camera_tf_child_frame = LaunchConfiguration("pc_camera_tf_child_frame")
+    pc_minimize_symmetric_grasp_rotation = LaunchConfiguration(
+        "pc_minimize_symmetric_grasp_rotation"
+    )
 
     controllers_file = PathJoinSubstitution(
         [
@@ -192,6 +226,8 @@ def generate_launch_description():
         output="screen",
         respawn=True,
         respawn_delay=3.0,
+        arguments=["--ros-args", "--log-level", ros2_control_log_level],
+        emulate_tty=True,
     )
 
     dashboard_client = IncludeLaunchDescription(
@@ -213,6 +249,7 @@ def generate_launch_description():
         executable="robot_state_helper",
         name="ur_robot_state_helper",
         output="screen",
+        emulate_tty=True,
         parameters=[
             {"headless_mode": headless_mode},
             {"robot_ip": robot_ip},
@@ -223,8 +260,9 @@ def generate_launch_description():
     urscript_interface = Node(
         package="ur_robot_driver",
         executable="urscript_interface",
-        output="screen",
+        output="log",
         parameters=[{"robot_ip": robot_ip}],
+        arguments=["--ros-args", "--log-level", urscript_interface_log_level],
         condition=UnlessCondition(use_mock_hardware),
     )
 
@@ -248,6 +286,7 @@ def generate_launch_description():
         package="ur_move_merlab",
         executable="ensure_ur_controllers",
         output="screen",
+        emulate_tty=True,
         parameters=[
             {
                 "controllers": [
@@ -261,9 +300,9 @@ def generate_launch_description():
                 "service_timeout_sec": 1.0,
             }
         ],
+        arguments=["--ros-args", "--log-level", ensure_ur_controllers_log_level],
     )
 
-    # MoveIt
     ur_moveit = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution(
@@ -315,6 +354,7 @@ def generate_launch_description():
                     ("pointcloud.allow_no_texture_points", "true"),
                     ("pointcloud.ordered_pc", "true"),
                     ("publish_tf", "false"),
+                    ("log_level", "warn"),
                 ],
             )
         ],
@@ -326,6 +366,7 @@ def generate_launch_description():
         executable="get_object_pose",
         output="log",
         condition=IfCondition(launch_get_object_pose),
+        arguments=["--ros-args", "--log-level", get_object_pose_log_level],
         parameters=[
             {
                 "point_cloud_topic": point_cloud_topic,
@@ -343,6 +384,8 @@ def generate_launch_description():
         package="ur_move_merlab",
         executable="real_click_pick_place",
         output="screen",
+        emulate_tty=True,
+        condition=IfCondition(launch_real_click_pick_place),
         parameters=[
             {
                 "execute_motion": execute_motion,
@@ -381,8 +424,73 @@ def generate_launch_description():
         ],
     )
 
+    real_pc_pick_place = Node(
+        package="ur_move_merlab",
+        executable="real_pc_pick_place",
+        output="screen",
+        emulate_tty=True,
+        condition=IfCondition(launch_real_pc_pick_place),
+        parameters=[
+            {
+                "execute_motion": execute_motion,
+                "run_once": run_once,
+                "point_cloud_topic": point_cloud_topic,
+                "image_topic": "/camera/camera/color/image_raw",
+                "target_frame": target_frame,
+                "use_robot_pose_for_camera": use_robot_pose_for_camera,
+                "camera_offset_xyzrpy": camera_offset_xyzrpy,
+                "camera_points_are_optical_frame": camera_points_are_optical_frame,
+                "tcp_pose_topic": tcp_pose_topic,
+                "move_to_initial_pose_on_startup": move_to_initial_pose_on_startup,
+                "initial_pose_xyzrpy": initial_pose_xyzrpy,
+                "initial_pose_frame": initial_pose_frame,
+                "initial_pose_rotation_format": initial_pose_rotation_format,
+                "initial_pose_delay_sec": initial_pose_delay_sec,
+                "initial_pose_ready_timeout_sec": initial_pose_ready_timeout_sec,
+                "initial_pose_position_tolerance": initial_pose_position_tolerance,
+                "initial_pose_orientation_tolerance": initial_pose_orientation_tolerance,
+                "approach_offset_z": approach_offset_z,
+                "grasp_offset_z": grasp_offset_z,
+                "lift_distance_z": lift_distance_z,
+                "enforce_workspace_bounds": enforce_workspace_bounds,
+                "tcp_xyzrpy": tcp_xyzrpy,
+                "payload_mass": payload_mass,
+                "payload_cog": payload_cog,
+                "use_gripper": use_gripper,
+                "gripper_backend": gripper_backend,
+                "gripper_robot_ip": gripper_robot_ip,
+                "urscript_command_topic": urscript_command_topic,
+                "resend_robot_program_service": resend_robot_program_service,
+                "resend_robot_program_after_gripper": resend_robot_program_after_gripper,
+                "gripper_action_name": gripper_action_name,
+                "gripper_open_position": gripper_open_position,
+                "gripper_closed_position": gripper_closed_position,
+                "pipeline_start_delay_sec": pc_pipeline_start_delay_sec,
+                "max_objects": pc_max_objects,
+                "voxel_leaf_size": pc_voxel_leaf_size,
+                "plane_distance_threshold": pc_plane_distance_threshold,
+                "cluster_tolerance": pc_cluster_tolerance,
+                "object_min_height": pc_object_min_height,
+                "object_max_height": pc_object_max_height,
+                "gripper_closing_axis": pc_gripper_closing_axis,
+                "table_min_x": pc_table_min_x,
+                "table_max_x": pc_table_max_x,
+                "table_min_y": pc_table_min_y,
+                "table_max_y": pc_table_max_y,
+                "display_grasp": pc_display_grasp,
+                "display_plane_debug": pc_display_plane_debug,
+                "publish_grasp_markers": pc_publish_grasp_markers,
+                "grasp_marker_topic": pc_grasp_marker_topic,
+                "publish_camera_tf_for_rviz": pc_publish_camera_tf_for_rviz,
+                "camera_tf_child_frame": pc_camera_tf_child_frame,
+                "minimize_symmetric_grasp_rotation": pc_minimize_symmetric_grasp_rotation,
+            }
+        ],
+    )
+
     return LaunchDescription(
         [
+            SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", "1"),
             DeclareLaunchArgument(
                 "robot_ip",
                 default_value="192.168.1.2",
@@ -436,6 +544,31 @@ def generate_launch_description():
                 description="UR controller manager update-rate YAML file.",
             ),
             DeclareLaunchArgument(
+                "ros2_control_log_level",
+                default_value="warn",
+                description="Log level for ros2_control_node.",
+            ),
+            DeclareLaunchArgument(
+                "move_group_log_level",
+                default_value="warn",
+                description="Reserved for future MoveIt log-level tuning; upstream launch is used for stability.",
+            ),
+            DeclareLaunchArgument(
+                "urscript_interface_log_level",
+                default_value="warn",
+                description="Log level for ur_robot_driver urscript_interface.",
+            ),
+            DeclareLaunchArgument(
+                "ensure_ur_controllers_log_level",
+                default_value="warn",
+                description="Log level for the controller activation helper.",
+            ),
+            DeclareLaunchArgument(
+                "get_object_pose_log_level",
+                default_value="warn",
+                description="Log level for the clicked image to PointStamped helper.",
+            ),
+            DeclareLaunchArgument(
                 "warehouse_sqlite_path",
                 default_value="/tmp/warehouse_ros.sqlite",
                 description="Path where MoveIt should store the warehouse database.",
@@ -471,6 +604,16 @@ def generate_launch_description():
                 description="Stop accepting clicked points after one successful pick-place cycle.",
             ),
             DeclareLaunchArgument(
+                "launch_real_click_pick_place",
+                default_value="true",
+                description="Launch the clicked-point real pick-place node.",
+            ),
+            DeclareLaunchArgument(
+                "launch_real_pc_pick_place",
+                default_value="false",
+                description="Launch the real point-cloud grasp detection pick-place node.",
+            ),
+            DeclareLaunchArgument(
                 "launch_realsense",
                 default_value="true",
                 description="Launch the RealSense camera node.",
@@ -479,6 +622,101 @@ def generate_launch_description():
                 "launch_get_object_pose",
                 default_value="true",
                 description="Launch the image click to PointStamped node.",
+            ),
+            DeclareLaunchArgument(
+                "pc_pipeline_start_delay_sec",
+                default_value="8.0",
+                description="Delay before starting point-cloud grasp detection.",
+            ),
+            DeclareLaunchArgument(
+                "pc_max_objects",
+                default_value="1",
+                description="Maximum number of point-cloud pick-place cycles. Use 0 to continue until no graspable objects remain.",
+            ),
+            DeclareLaunchArgument(
+                "pc_voxel_leaf_size",
+                default_value="0.006",
+                description="Point-cloud voxel downsample leaf size.",
+            ),
+            DeclareLaunchArgument(
+                "pc_plane_distance_threshold",
+                default_value="0.015",
+                description="RANSAC inlier distance threshold for the fitted table plane.",
+            ),
+            DeclareLaunchArgument(
+                "pc_cluster_tolerance",
+                default_value="0.045",
+                description="XY cluster tolerance for point-cloud object segmentation.",
+            ),
+            DeclareLaunchArgument(
+                "pc_object_min_height",
+                default_value="0.025",
+                description="Minimum object height above fitted table plane.",
+            ),
+            DeclareLaunchArgument(
+                "pc_object_max_height",
+                default_value="0.35",
+                description="Maximum object height above fitted table plane.",
+            ),
+            DeclareLaunchArgument(
+                "pc_gripper_closing_axis",
+                default_value="+y",
+                description="Tool axis that closes across the detected short object axis: x, +y, -x, or -y.",
+            ),
+            DeclareLaunchArgument(
+                "pc_table_min_x",
+                default_value="-0.85",
+                description="Point-cloud workspace minimum x in robot base frame.",
+            ),
+            DeclareLaunchArgument(
+                "pc_table_max_x",
+                default_value="0.85",
+                description="Point-cloud workspace maximum x in robot base frame.",
+            ),
+            DeclareLaunchArgument(
+                "pc_table_min_y",
+                default_value="-0.45",
+                description="Point-cloud workspace minimum y in robot base frame.",
+            ),
+            DeclareLaunchArgument(
+                "pc_table_max_y",
+                default_value="0.45",
+                description="Point-cloud workspace maximum y in robot base frame.",
+            ),
+            DeclareLaunchArgument(
+                "pc_display_grasp",
+                default_value="true",
+                description="Display the selected point-cloud grasp in an OpenCV image overlay.",
+            ),
+            DeclareLaunchArgument(
+                "pc_display_plane_debug",
+                default_value="true",
+                description="Display the fitted table plane and height-filtered object points in an OpenCV image overlay.",
+            ),
+            DeclareLaunchArgument(
+                "pc_publish_grasp_markers",
+                default_value="true",
+                description="Publish selected point-cloud grasp markers for RViz.",
+            ),
+            DeclareLaunchArgument(
+                "pc_grasp_marker_topic",
+                default_value="/real_pc_pick_place/grasp_markers",
+                description="MarkerArray topic for selected point-cloud grasp visualization.",
+            ),
+            DeclareLaunchArgument(
+                "pc_publish_camera_tf_for_rviz",
+                default_value="true",
+                description="Publish a dynamic camera point-cloud TF for RViz using the live TCP pose and camera_offset_xyzrpy.",
+            ),
+            DeclareLaunchArgument(
+                "pc_camera_tf_child_frame",
+                default_value="camera_depth_optical_frame",
+                description="Child frame for the RViz camera TF; latest point-cloud frame_id overrides this when available.",
+            ),
+            DeclareLaunchArgument(
+                "pc_minimize_symmetric_grasp_rotation",
+                default_value="true",
+                description="Choose the 180-degree equivalent grasp orientation that is closest to the current TCP orientation.",
             ),
             DeclareLaunchArgument(
                 "point_cloud_topic",
@@ -673,6 +911,7 @@ def generate_launch_description():
                     realsense_camera,
                     get_object_pose,
                     real_click_pick_place,
+                    real_pc_pick_place,
                 ],
             ),
         ]
