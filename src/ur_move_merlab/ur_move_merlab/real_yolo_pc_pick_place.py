@@ -43,7 +43,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         self.declare_parameter("yolo_use_ransac_table_height", True)
         self.declare_parameter("yolo_prefer_high_confidence", True)
         self.declare_parameter("parallel_jaw_angle_samples", 18)
-        self.declare_parameter("parallel_jaw_line_samples", 5)
+        self.declare_parameter("parallel_jaw_line_samples", 1)
         self.declare_parameter("parallel_jaw_min_width", 0.005)
         self.declare_parameter("parallel_jaw_max_width", 0.085)
         self.declare_parameter("parallel_jaw_contact_band", 0.012)
@@ -98,10 +98,6 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         self.parallel_jaw_angle_samples = max(
             4,
             int(self.get_parameter("parallel_jaw_angle_samples").value),
-        )
-        self.parallel_jaw_line_samples = max(
-            1,
-            int(self.get_parameter("parallel_jaw_line_samples").value),
         )
         self.parallel_jaw_min_width = max(
             0.0,
@@ -380,6 +376,15 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
                     normal,
                     offset,
                 )
+            elif self.yolo_grasp_planner == "real_pc_pca":
+                candidate = self.make_real_pc_pca_grasp(
+                    cluster_points,
+                    cluster_heights,
+                    cluster_pixels,
+                    detection,
+                    normal,
+                    offset,
+                )
             else:
                 candidate = make_grasp_from_cluster(
                     cluster_points,
@@ -521,6 +526,39 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             "planner": "bbox_narrow_side",
         }
 
+    def make_real_pc_pca_grasp(
+        self,
+        cluster_points,
+        cluster_heights,
+        cluster_pixels,
+        detection,
+        plane_normal,
+        plane_offset,
+    ):
+        candidate = make_grasp_from_cluster(
+            cluster_points,
+            cluster_heights,
+            cluster_pixels,
+            plane_normal,
+            plane_offset,
+            self.top_surface_thickness,
+            self.min_top_surface_points,
+            self._motion_frame,
+            self.gripper_closing_axis,
+        )
+        if candidate is None:
+            return None
+
+        candidate["planner"] = "real_pc_pca"
+        grasp_axis = candidate["grasp_axis"]
+        self.get_logger().info(
+            "Generated real-pc PCA grasp inside YOLO box: "
+            f"class={detection['class_name']}, "
+            f"score={candidate['score']:.1f}, "
+            f"axis=({grasp_axis[0]:.3f}, {grasp_axis[1]:.3f}, {grasp_axis[2]:.3f})"
+        )
+        return candidate
+
     def make_parallel_jaw_fit_grasp(
         self,
         cluster_points,
@@ -537,8 +575,32 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         if top_points.shape[0] < self.min_top_surface_points:
             return None
 
-        centroid = top_points.mean(axis=0)
-        centered_xy = top_points[:, :2] - centroid[:2]
+        bbox_center = bbox_center_point_3d(
+            cluster_points,
+            cluster_pixels,
+            detection["xyxy"],
+        )
+        if bbox_center is None:
+            self.get_logger().warn(
+                "Could not map YOLO box center into 3D; "
+                "falling back to PCA grasp for this detection"
+            )
+            fallback = make_grasp_from_cluster(
+                cluster_points,
+                cluster_heights,
+                cluster_pixels,
+                plane_normal,
+                plane_offset,
+                self.top_surface_thickness,
+                self.min_top_surface_points,
+                self._motion_frame,
+                self.gripper_closing_axis,
+            )
+            if fallback is not None:
+                fallback["planner"] = "pca_fallback_from_parallel_jaw_fit"
+            return fallback
+
+        centered_xy = top_points[:, :2] - bbox_center[:2]
         best = self.find_best_parallel_jaw_line(centered_xy)
         if best is None:
             self.get_logger().warn(
@@ -569,12 +631,11 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             dtype=float,
         )
 
-        # The sampled line is the midpoint between the two ideal jaw contacts.
-        # It is deliberately lightweight: a small set of XY angles and offsets
-        # is enough to avoid PCA failures while keeping the YOLO loop fast.
-        center = centroid.copy()
+        # The sampled line passes through the YOLO bounding-box center. The grasp point
+        # can still slide along that line to sit between the fitted jaw contacts.
+        center = bbox_center.copy()
         center[:2] = (
-            centroid[:2]
+            bbox_center[:2]
             + best["center_u"] * raw_grasp_axis[:2]
             + best["offset_v"] * raw_tangent_axis[:2]
         )
@@ -667,15 +728,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             if np.ptp(u_values) < self.parallel_jaw_min_width:
                 continue
 
-            if self.parallel_jaw_line_samples == 1:
-                offsets = np.array([float(np.median(v_values))], dtype=float)
-            else:
-                low_v, high_v = np.percentile(v_values, [20.0, 80.0])
-                offsets = np.linspace(
-                    float(low_v),
-                    float(high_v),
-                    self.parallel_jaw_line_samples,
-                )
+            offsets = np.array([0.0], dtype=float)
 
             for offset_v in offsets:
                 strip_mask = np.abs(v_values - offset_v) <= self.parallel_jaw_line_band
@@ -885,22 +938,19 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             return regular_grasp_z
 
         object_height = candidate.get("height_above_table")
-        height_reference_z = candidate.get("table_z")
-        reference_label = "ransac_table"
-        if height_reference_z is None:
-            height_reference_z = candidate.get("local_base_z")
-            reference_label = "local_box_base"
+        height_reference_z, reference_label = self.thin_object_height_reference(
+            candidate,
+            object_height,
+        )
 
         if object_height is None or height_reference_z is None:
             return regular_grasp_z
         if object_height >= self.thin_object_height_threshold:
             return regular_grasp_z
 
-        # Thin/flat objects are often detected from a top surface only. For
-        # those cases we prefer the RANSAC table plane height at the grasp XY
-        # over the YOLO-box local percentile, because the box can include noisy
-        # depth points. The clearance is still a tool0/TCP clearance, so tune it
-        # to the gripper geometry rather than to the fingertip gap alone.
+        # Thin/flat objects are often detected from a top surface only. The
+        # reference is chosen to match the height source, and the clearance is
+        # still a tool0/TCP clearance, so tune it to the gripper geometry.
         clamped_grasp_z = float(height_reference_z) + self.thin_object_table_clearance
         self.get_logger().info(
             "Applying thin-object grasp height clamp: "
@@ -912,6 +962,30 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             f"clamped_z={clamped_grasp_z:.3f}"
         )
         return clamped_grasp_z
+
+    def thin_object_height_reference(self, candidate, object_height):
+        local_base_z = candidate.get("local_base_z")
+        table_z = candidate.get("table_z")
+        if table_z is None:
+            return local_base_z, "local_box_base"
+        if local_base_z is None:
+            return table_z, "ransac_table"
+
+        # YOLO candidates compute height_above_table from the local box base.
+        # If the global RANSAC plane lands far from that same support surface,
+        # using it can send the TCP below the reachable/table workspace.
+        max_expected_gap = max(0.10, float(object_height or 0.0) + 0.05)
+        reference_gap = abs(float(table_z) - float(local_base_z))
+        if reference_gap > max_expected_gap:
+            self.get_logger().warn(
+                "Ignoring inconsistent RANSAC table height for thin-object clamp: "
+                f"ransac_z={float(table_z):.3f}, "
+                f"local_base_z={float(local_base_z):.3f}, "
+                f"gap={reference_gap:.3f}"
+            )
+            return local_base_z, "local_box_base"
+
+        return table_z, "ransac_table"
 
     def display_detected_grasp(self, candidate):
         if not self.display_grasp:
@@ -990,11 +1064,15 @@ def normalize_grasp_planner(value):
         "parallel_jaw": "parallel_jaw_fit",
         "parallel_jaw_fit": "parallel_jaw_fit",
         "jaw_fit": "parallel_jaw_fit",
+        "real_pc": "real_pc_pca",
+        "real_pc_pca": "real_pc_pca",
+        "pc_pca": "real_pc_pca",
+        "pc_grasp": "real_pc_pca",
     }
     if planner not in aliases:
         raise ValueError(
             "yolo_grasp_planner must be one of: "
-            "pca, bbox_narrow_side, parallel_jaw_fit"
+            "pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca"
         )
     return aliases[planner]
 
@@ -1028,6 +1106,22 @@ def bbox_narrow_axis_3d(points, pixels, xyxy):
     if norm < 1e-6:
         return None
     return axis / norm
+
+
+def bbox_center_point_3d(points, pixels, xyxy):
+    if points.shape[0] == 0 or pixels.shape[0] == 0:
+        return None
+
+    x_min, y_min, x_max, y_max = xyxy
+    center_pixel = np.array(
+        [
+            0.5 * float(x_min + x_max),
+            0.5 * float(y_min + y_max),
+        ],
+        dtype=float,
+    )
+    pixel_distances = np.linalg.norm(pixels.astype(float) - center_pixel, axis=1)
+    return points[int(np.argmin(pixel_distances))].copy()
 
 
 def normalize_class_name(names, fallback_names, class_id):

@@ -822,7 +822,7 @@ class RealPointCloudPickPlace(RealClickPickPlace):
                 "execute_motion is false; dry-run plan logged without moving."
             )
             return False
-        if not self._send_gripper_goal(self.gripper_open_position, max_effort=100.0):
+        if not self._send_gripper_goal(self.gripper_open_position, max_effort=40.0):
             return False
         if not self._compute_and_execute_cartesian_path(hover_pose):
             self.get_logger().error("Failed to move to hover pose")
@@ -830,7 +830,7 @@ class RealPointCloudPickPlace(RealClickPickPlace):
         if not self._compute_and_execute_cartesian_path(grasp_pose):
             self.get_logger().error("Failed to move to grasp pose")
             return False
-        if not self._send_gripper_goal(self.gripper_closed_position, max_effort=50.0):
+        if not self._send_gripper_goal(self.gripper_closed_position, max_effort=40.0):
             return False
         if not self._compute_and_execute_cartesian_path(lift_pose):
             self.get_logger().error("Failed to move to lift pose")
@@ -838,7 +838,7 @@ class RealPointCloudPickPlace(RealClickPickPlace):
         if not self._compute_and_execute_cartesian_path(place_hover_pose):
             self.get_logger().error("Failed to move to place pose")
             return False
-        if not self._send_gripper_goal(self.gripper_open_position, max_effort=100.0):
+        if not self._send_gripper_goal(self.gripper_open_position, max_effort=40.0):
             return False
         if not self.move_to_initial_pose():
             self.get_logger().error("Failed to return to initial pose after place")

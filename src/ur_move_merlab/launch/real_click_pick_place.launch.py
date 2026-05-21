@@ -890,7 +890,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "yolo_grasp_planner",
                 default_value="pca",
-                description="YOLO grasp planner: pca, bbox_narrow_side, or parallel_jaw_fit.",
+                description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, or real_pc_pca.",
             ),
             DeclareLaunchArgument(
                 "yolo_local_base_percentile",
@@ -919,8 +919,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "parallel_jaw_line_samples",
-                default_value="5",
-                description="Number of lateral line offsets sampled per angle by yolo_grasp_planner:=parallel_jaw_fit.",
+                default_value="1",
+                description="Deprecated; parallel_jaw_fit samples only the centerline per angle.",
             ),
             DeclareLaunchArgument(
                 "parallel_jaw_min_width",
