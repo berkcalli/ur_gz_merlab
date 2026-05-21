@@ -885,12 +885,12 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "yolo_min_points_in_box",
                 default_value="35",
-                description="Minimum above-table point-cloud samples required inside a YOLO box.",
+                description="Minimum object-support point-cloud samples above the YOLO-box local base before using the full point-cloud grasp planner.",
             ),
             DeclareLaunchArgument(
                 "yolo_grasp_planner",
                 default_value="pca",
-                description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, or real_pc_pca.",
+                description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca, or bbox_center_oriented.",
             ),
             DeclareLaunchArgument(
                 "yolo_local_base_percentile",
@@ -1174,7 +1174,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "gripper_closed_position",
-                default_value="0.5",
+                default_value="0.4",
                 description="Robotiq gripper closed command position.",
             ),
             dashboard_client,

@@ -31,6 +31,7 @@ def generate_launch_description():
     yolo_conf = LaunchConfiguration("yolo_conf")
     yolo_iou = LaunchConfiguration("yolo_iou")
     yolo_box_padding_px = LaunchConfiguration("yolo_box_padding_px")
+    yolo_min_points_in_box = LaunchConfiguration("yolo_min_points_in_box")
     yolo_grasp_planner = LaunchConfiguration("yolo_grasp_planner")
     yolo_local_base_percentile = LaunchConfiguration("yolo_local_base_percentile")
     yolo_max_local_height = LaunchConfiguration("yolo_max_local_height")
@@ -89,6 +90,7 @@ def generate_launch_description():
             "yolo_conf": yolo_conf,
             "yolo_iou": yolo_iou,
             "yolo_box_padding_px": yolo_box_padding_px,
+            "yolo_min_points_in_box": yolo_min_points_in_box,
             "yolo_grasp_planner": yolo_grasp_planner,
             "yolo_local_base_percentile": yolo_local_base_percentile,
             "yolo_max_local_height": yolo_max_local_height,
@@ -127,7 +129,6 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "camera_offset_xyzrpy",
                 default_value="[0.08, -0.065, 0.0, 0.0, 0.0, 1.57079632679]",
-#                default_value="[0.08, 0.0, 0.0, 0.0, 0.0, 1.57079632679]",
                 description="Camera pose relative to tool0 as [x, y, z, roll, pitch, yaw].",
             ),
             DeclareLaunchArgument(
@@ -221,9 +222,14 @@ def generate_launch_description():
                 description="Pixel padding around YOLO boxes for point-cloud filtering.",
             ),
             DeclareLaunchArgument(
+                "yolo_min_points_in_box",
+                default_value="50",
+                description="Minimum object-support point-cloud samples above the YOLO-box local base before using the full point-cloud grasp planner.",
+            ),
+            DeclareLaunchArgument(
                 "yolo_grasp_planner",
                 default_value="real_pc_pca",
-                description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, or real_pc_pca.",
+                description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca, or bbox_center_oriented.",
             ),
             DeclareLaunchArgument(
                 "yolo_local_base_percentile",
@@ -287,7 +293,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "robot_speed_scaling",
-                default_value="0.1",
+                default_value="0.25",
                 description="MoveIt max velocity scaling factor for YOLO pick-place motions, in [0.0, 1.0].",
             ),
             DeclareLaunchArgument(

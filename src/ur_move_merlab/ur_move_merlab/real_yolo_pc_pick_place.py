@@ -14,6 +14,7 @@ from ur_move_merlab.pick_and_lift_pc_processing import fit_major_plane
 from ur_move_merlab.pick_and_lift_pc_processing import make_grasp_from_cluster
 from ur_move_merlab.pick_and_lift_pc_processing import planned_finger_points
 from ur_move_merlab.pick_and_lift_pc_processing import point_cloud_to_xyz_uv_array
+from ur_move_merlab.pick_and_lift_pc_processing import quaternion_to_matrix
 from ur_move_merlab.pick_and_lift_pc_processing import table_z_at_xy
 from ur_move_merlab.pick_and_lift_pc_processing import top_down_closing_axis_quaternion
 from ur_move_merlab.pick_and_lift_pc_processing import voxel_downsample
@@ -24,6 +25,22 @@ from ur_move_merlab.real_pc_pick_place import draw_grasp_overlay
 
 
 DEFAULT_CLASS_NAMES = ["glass", "metal", "paper", "plastic"]
+REAL_PC_PCA_CAMERA_OFFSET_XYZRPY = [
+    0.08,
+    -0.065,
+    0.0,
+    0.0,
+    0.0,
+    1.57079632679,
+]
+BBOX_CENTER_CAMERA_OFFSET_XYZRPY = [
+    0.08,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.57079632679,
+]
 
 
 class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
@@ -228,24 +245,40 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
 
         grasp_candidates = []
         for detection in detections:
+            cloud_detection = self.detection_in_cloud_uv_frame(
+                detection,
+                image,
+                cloud,
+            )
             box_mask = pixels_in_box(
                 pixels,
-                detection["xyxy"],
+                cloud_detection["xyxy"],
                 self.yolo_box_padding_px,
             )
-            if int(np.count_nonzero(box_mask)) < self.yolo_min_points_in_box:
+            box_point_count = int(np.count_nonzero(box_mask))
+            if box_point_count == 0:
                 self.get_logger().warn(
-                    "Skipping YOLO detection with too few object points: "
+                    "Skipping YOLO detection with no point-cloud support: "
                     f"class={detection['class_name']}, "
-                    f"points={int(np.count_nonzero(box_mask))}"
+                    f"points={box_point_count}"
                 )
                 continue
+            if (
+                box_point_count < self.yolo_min_points_in_box
+                and self.yolo_grasp_planner != "bbox_center_oriented"
+            ):
+                self.get_logger().warn(
+                    "YOLO detection has sparse point-cloud support; "
+                    "trying bbox-center fallback if needed: "
+                    f"class={detection['class_name']}, "
+                    f"points={box_point_count}"
+                )
 
             grasp_candidates.extend(
                 self.make_detection_grasp_candidates(
                     points[box_mask],
                     pixels[box_mask],
-                    detection,
+                    cloud_detection,
                     table_plane,
                 )
             )
@@ -267,6 +300,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             f"confidence={best['confidence']:.2f}, "
             f"candidates={len(grasp_candidates)}, "
             f"box_points={best['box_point_count']}, "
+            f"object_support_points={best.get('object_support_point_count', best['box_point_count'])}, "
             f"top_points={best['top_point_count']}, "
             f"center=({pose.x:.3f}, {pose.y:.3f}, {pose.z:.3f}), "
             f"local_height={best['height_above_table']:.3f}, "
@@ -276,6 +310,34 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         self.publish_grasp_marker_array(best)
         self.display_detected_grasp(best)
         return best
+
+    def detection_in_cloud_uv_frame(self, detection, image, cloud):
+        cloud_detection = dict(detection)
+        cloud_detection["image_xyxy"] = detection["xyxy"]
+        cloud_detection["image_detection"] = detection
+
+        image_height, image_width = image.shape[:2]
+        cloud_width = int(getattr(cloud, "width", 0) or 0)
+        cloud_height = int(getattr(cloud, "height", 0) or 0)
+        if image_width <= 0 or image_height <= 0 or cloud_width <= 0 or cloud_height <= 0:
+            return cloud_detection
+
+        scale_x = float(cloud_width) / float(image_width)
+        scale_y = float(cloud_height) / float(image_height)
+        if abs(scale_x - 1.0) < 1e-6 and abs(scale_y - 1.0) < 1e-6:
+            return cloud_detection
+
+        xyxy = np.asarray(detection["xyxy"], dtype=float).copy()
+        xyxy[[0, 2]] *= scale_x
+        xyxy[[1, 3]] *= scale_y
+        cloud_detection["xyxy"] = xyxy
+        self.get_logger().warn(
+            "Mapping YOLO box from RGB image pixels to point-cloud UV frame: "
+            f"image={image_width}x{image_height}, "
+            f"cloud={cloud_width}x{cloud_height}, "
+            f"scale=({scale_x:.3f}, {scale_y:.3f})"
+        )
+        return cloud_detection
 
     def fit_table_plane_for_height(self, points):
         if not self.yolo_use_ransac_table_height:
@@ -313,7 +375,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         detection,
         table_plane,
     ):
-        if box_points.shape[0] < self.yolo_min_points_in_box:
+        if box_points.shape[0] == 0:
             return []
 
         base_z = float(
@@ -327,7 +389,67 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         box_points = box_points[height_mask]
         box_pixels = box_pixels[height_mask]
         heights = heights[height_mask]
-        if box_points.shape[0] < self.yolo_min_points_in_box:
+        object_support_count = int(
+            np.count_nonzero(heights >= self.object_min_height)
+        )
+        if box_points.shape[0] == 0:
+            self.get_logger().warn(
+                "Skipping YOLO detection after local Z cleanup: "
+                f"class={detection['class_name']}, points={box_points.shape[0]}"
+            )
+            return []
+
+        normal = np.array([0.0, 0.0, 1.0], dtype=float)
+        offset = -base_z
+
+        if self.yolo_grasp_planner == "bbox_center_oriented":
+            candidate = self.make_bbox_center_oriented_grasp(
+                box_points,
+                heights,
+                box_pixels,
+                detection,
+                normal,
+                offset,
+            )
+            if candidate is None:
+                return []
+            self.apply_bbox_center_camera_offset(candidate)
+            self.finalize_yolo_candidate(
+                candidate,
+                detection,
+                int(box_points.shape[0]),
+                object_support_count,
+                base_z,
+                table_plane,
+            )
+            return [candidate]
+
+        if object_support_count < self.yolo_min_points_in_box:
+            candidate = self.make_bbox_center_oriented_grasp(
+                box_points,
+                heights,
+                box_pixels,
+                detection,
+                normal,
+                offset,
+            )
+            if candidate is not None:
+                candidate["planner"] = "bbox_center_oriented_fallback"
+                self.apply_bbox_center_camera_offset(candidate)
+                self.log_bbox_center_fallback(
+                    detection,
+                    object_support_count,
+                    "object-support point count is below yolo_min_points_in_box",
+                )
+                self.finalize_yolo_candidate(
+                    candidate,
+                    detection,
+                    int(box_points.shape[0]),
+                    object_support_count,
+                    base_z,
+                    table_plane,
+                )
+                return [candidate]
             self.get_logger().warn(
                 "Skipping YOLO detection after local Z cleanup: "
                 f"class={detection['class_name']}, points={box_points.shape[0]}"
@@ -342,14 +464,37 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         )
         if not clusters:
             if box_points.shape[0] < self.min_cluster_points:
+                candidate = self.make_bbox_center_oriented_grasp(
+                    box_points,
+                    heights,
+                    box_pixels,
+                    detection,
+                    normal,
+                    offset,
+                )
+                if candidate is not None:
+                    candidate["planner"] = "bbox_center_oriented_fallback"
+                    self.apply_bbox_center_camera_offset(candidate)
+                    self.log_bbox_center_fallback(
+                        detection,
+                        int(box_points.shape[0]),
+                        "cleaned YOLO-box point count is below min_cluster_points",
+                    )
+                    self.finalize_yolo_candidate(
+                        candidate,
+                        detection,
+                        int(box_points.shape[0]),
+                        object_support_count,
+                        base_z,
+                        table_plane,
+                    )
+                    return [candidate]
                 self.get_logger().warn(
                     f"No point-cloud clusters inside {detection['class_name']} box"
                 )
                 return []
             clusters = [np.arange(box_points.shape[0])]
 
-        normal = np.array([0.0, 0.0, 1.0], dtype=float)
-        offset = -base_z
         candidates = []
         for cluster_indices in clusters:
             cluster_points = box_points[cluster_indices]
@@ -385,6 +530,17 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
                     normal,
                     offset,
                 )
+            elif self.yolo_grasp_planner == "bbox_center_oriented":
+                candidate = self.make_bbox_center_oriented_grasp(
+                    cluster_points,
+                    cluster_heights,
+                    cluster_pixels,
+                    detection,
+                    normal,
+                    offset,
+                )
+                if candidate is not None:
+                    self.apply_bbox_center_camera_offset(candidate)
             else:
                 candidate = make_grasp_from_cluster(
                     cluster_points,
@@ -399,32 +555,139 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
                 )
             if candidate is None:
                 continue
-            candidate["plane_normal"] = normal
-            candidate["detection"] = detection
-            candidate["class_name"] = detection["class_name"]
-            candidate["class_id"] = detection["class_id"]
-            candidate["confidence"] = detection["confidence"]
-            candidate["bbox_xyxy"] = detection["xyxy"]
-            candidate.setdefault("planner", self.yolo_grasp_planner)
-            candidate["box_point_count"] = int(box_points.shape[0])
-            candidate["local_base_z"] = base_z
-            if table_plane is not None:
-                table_normal, table_offset = table_plane
-                pose = candidate["pose"].pose.position
-                candidate["table_z"] = table_z_at_xy(
-                    pose.x,
-                    pose.y,
-                    table_normal,
-                    table_offset,
-                )
+            self.finalize_yolo_candidate(
+                candidate,
+                detection,
+                int(box_points.shape[0]),
+                object_support_count,
+                base_z,
+                table_plane,
+            )
             candidates.append(candidate)
 
         if not candidates:
-            self.get_logger().warn(
-                "YOLO box did not produce a grasp candidate: "
-                f"class={detection['class_name']}, points={box_points.shape[0]}"
+            candidate = self.make_bbox_center_oriented_grasp(
+                box_points,
+                heights,
+                box_pixels,
+                detection,
+                normal,
+                offset,
             )
+            if candidate is not None:
+                candidate["planner"] = "bbox_center_oriented_fallback"
+                self.apply_bbox_center_camera_offset(candidate)
+                self.log_bbox_center_fallback(
+                    detection,
+                    int(box_points.shape[0]),
+                    "real_pc_pca did not produce a grasp candidate",
+                )
+                self.finalize_yolo_candidate(
+                    candidate,
+                    detection,
+                    int(box_points.shape[0]),
+                    object_support_count,
+                    base_z,
+                    table_plane,
+                )
+                candidates.append(candidate)
+            else:
+                self.get_logger().warn(
+                    "YOLO box did not produce a grasp candidate: "
+                    f"class={detection['class_name']}, points={box_points.shape[0]}"
+                )
         return candidates
+
+    def apply_bbox_center_camera_offset(self, candidate):
+        if not self.use_robot_pose_for_camera:
+            return
+
+        if len(self.camera_offset_xyzrpy) != 6:
+            return
+
+        current_offset = np.asarray(self.camera_offset_xyzrpy[:3], dtype=float)
+        target_offset = np.asarray(BBOX_CENTER_CAMERA_OFFSET_XYZRPY[:3], dtype=float)
+        delta_tcp = target_offset - current_offset
+        if np.linalg.norm(delta_tcp) < 1e-9:
+            return
+
+        tcp_pose = self.wait_for_tcp_pose()
+        if tcp_pose is None:
+            self.get_logger().warn(
+                "Could not apply bbox_center_oriented camera-offset delta; "
+                "no TCP pose available"
+            )
+            return
+
+        tcp_q = (
+            tcp_pose.pose.orientation.x,
+            tcp_pose.pose.orientation.y,
+            tcp_pose.pose.orientation.z,
+            tcp_pose.pose.orientation.w,
+        )
+        delta_base = delta_tcp @ quaternion_to_matrix(tcp_q).T
+
+        pose = candidate["pose"].pose.position
+        pose.x += float(delta_base[0])
+        pose.y += float(delta_base[1])
+        pose.z += float(delta_base[2])
+
+        finger_points = candidate.get("finger_points")
+        if finger_points is not None:
+            candidate["finger_points"] = finger_points + delta_base.astype(np.float32)
+
+        self.get_logger().error(
+            "Applied bbox_center_oriented camera offset dynamically: "
+            f"current={list(self.camera_offset_xyzrpy)}, "
+            f"target={BBOX_CENTER_CAMERA_OFFSET_XYZRPY}, "
+            f"delta_base=({delta_base[0]:.3f}, {delta_base[1]:.3f}, {delta_base[2]:.3f})"
+        )
+
+    def log_bbox_center_fallback(self, detection, point_count, reason):
+        message = (
+            "Falling back from real_pc_pca to bbox_center_oriented: "
+            f"class={detection['class_name']}, "
+            f"points={point_count}, "
+            f"yolo_min_points_in_box={self.yolo_min_points_in_box}, "
+            f"min_cluster_points={self.min_cluster_points}, "
+            f"min_top_surface_points={self.min_top_surface_points}, "
+            f"reason={reason}"
+        )
+        if self.yolo_grasp_planner == "real_pc_pca":
+            self.get_logger().error(message)
+        else:
+            self.get_logger().warn(message)
+
+    def finalize_yolo_candidate(
+        self,
+        candidate,
+        detection,
+        box_point_count,
+        object_support_count,
+        local_base_z,
+        table_plane,
+    ):
+        candidate["plane_normal"] = np.array([0.0, 0.0, 1.0], dtype=float)
+        image_detection = detection.get("image_detection", detection)
+        candidate["detection"] = image_detection
+        candidate["class_name"] = detection["class_name"]
+        candidate["class_id"] = detection["class_id"]
+        candidate["confidence"] = detection["confidence"]
+        candidate["bbox_xyxy"] = detection.get("image_xyxy", detection["xyxy"])
+        candidate["cloud_bbox_xyxy"] = detection["xyxy"]
+        candidate.setdefault("planner", self.yolo_grasp_planner)
+        candidate["box_point_count"] = box_point_count
+        candidate["object_support_point_count"] = object_support_count
+        candidate["local_base_z"] = local_base_z
+        if table_plane is not None:
+            table_normal, table_offset = table_plane
+            pose = candidate["pose"].pose.position
+            candidate["table_z"] = table_z_at_xy(
+                pose.x,
+                pose.y,
+                table_normal,
+                table_offset,
+            )
 
     def make_bbox_narrow_side_grasp(
         self,
@@ -442,7 +705,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         if top_points.shape[0] < self.min_top_surface_points:
             return None
 
-        centroid = top_points.mean(axis=0)
+        center = top_points.mean(axis=0)
         grasp_axis = bbox_narrow_axis_3d(
             cluster_points,
             cluster_pixels,
@@ -479,9 +742,9 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
 
         pose = PoseStamped()
         pose.header.frame_id = self._motion_frame
-        pose.pose.position.x = float(centroid[0])
-        pose.pose.position.y = float(centroid[1])
-        pose.pose.position.z = float(centroid[2])
+        pose.pose.position.x = float(center[0])
+        pose.pose.position.y = float(center[1])
+        pose.pose.position.z = float(center[2])
         pose.pose.orientation.x = orientation[0]
         pose.pose.orientation.y = orientation[1]
         pose.pose.orientation.z = orientation[2]
@@ -490,7 +753,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         finger_points, finger_pixels = planned_finger_points(
             top_points,
             top_pixels,
-            centroid,
+            center,
             grasp_axis,
         )
         short_extent = float(np.ptp(top_points @ grasp_axis))
@@ -501,6 +764,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             f"class={detection['class_name']}, "
             f"bbox_w={float(detection['xyxy'][2] - detection['xyxy'][0]):.1f}, "
             f"bbox_h={float(detection['xyxy'][3] - detection['xyxy'][1]):.1f}, "
+            f"center=({center[0]:.3f}, {center[1]:.3f}, {center[2]:.3f}), "
             f"axis=({grasp_axis[0]:.3f}, {grasp_axis[1]:.3f}, {grasp_axis[2]:.3f})"
         )
         return {
@@ -517,8 +781,8 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             "finger_points": finger_points,
             "finger_pixels": finger_pixels,
             "table_z": table_z_at_xy(
-                centroid[0],
-                centroid[1],
+                center[0],
+                center[1],
                 plane_normal,
                 plane_offset,
             ),
@@ -558,6 +822,104 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             f"axis=({grasp_axis[0]:.3f}, {grasp_axis[1]:.3f}, {grasp_axis[2]:.3f})"
         )
         return candidate
+
+    def make_bbox_center_oriented_grasp(
+        self,
+        points,
+        heights,
+        pixels,
+        detection,
+        plane_normal,
+        plane_offset,
+    ):
+        if points.shape[0] == 0 or pixels.shape[0] == 0:
+            return None
+
+        center = bbox_center_point_3d(points, pixels, detection["xyxy"])
+        grasp_axis = bbox_narrow_axis_3d(
+            points,
+            pixels,
+            detection["xyxy"],
+            min_side_points=1,
+        )
+        if center is None or grasp_axis is None:
+            self.get_logger().warn(
+                "Could not map YOLO box center/orientation into 3D: "
+                f"class={detection['class_name']}, points={points.shape[0]}"
+            )
+            return None
+
+        if grasp_axis[0] < 0.0:
+            grasp_axis = -grasp_axis
+        long_axis = np.array([-grasp_axis[1], grasp_axis[0], 0.0], dtype=float)
+        orientation = top_down_closing_axis_quaternion(
+            grasp_axis,
+            plane_normal,
+            self.gripper_closing_axis,
+        )
+
+        pose = PoseStamped()
+        pose.header.frame_id = self._motion_frame
+        pose.pose.position.x = float(center[0])
+        pose.pose.position.y = float(center[1])
+        pose.pose.position.z = float(center[2])
+        pose.pose.orientation.x = orientation[0]
+        pose.pose.orientation.y = orientation[1]
+        pose.pose.orientation.z = orientation[2]
+        pose.pose.orientation.w = orientation[3]
+
+        projections = points @ grasp_axis
+        if projections.shape[0] >= 2 and float(np.ptp(projections)) > 1e-6:
+            low, high = np.percentile(projections, [5.0, 95.0])
+            half_width = max(0.01, float(high - low) * 0.5)
+        else:
+            half_width = 0.01
+        finger_points = np.array(
+            [
+                center - half_width * grasp_axis,
+                center + half_width * grasp_axis,
+            ],
+            dtype=np.float32,
+        )
+        finger_pixels = nearest_pixels_for_points(points, pixels, finger_points)
+
+        short_extent = float(max(2.0 * half_width, 0.0))
+        long_extent = float(np.ptp(points @ long_axis)) if points.shape[0] >= 2 else 0.0
+        top_height = float(np.max(heights)) if heights.shape[0] > 0 else 0.0
+        score = float(points.shape[0]) + 100.0 * short_extent
+
+        self.get_logger().info(
+            "Generated bbox-center oriented grasp: "
+            f"class={detection['class_name']}, "
+            f"points={points.shape[0]}, "
+            f"bbox_w={float(detection['xyxy'][2] - detection['xyxy'][0]):.1f}, "
+            f"bbox_h={float(detection['xyxy'][3] - detection['xyxy'][1]):.1f}, "
+            "center_source=nearest_transformed_points_to_bbox_center, "
+            f"center=({center[0]:.3f}, {center[1]:.3f}, {center[2]:.3f}), "
+            f"axis=({grasp_axis[0]:.3f}, {grasp_axis[1]:.3f}, {grasp_axis[2]:.3f})"
+        )
+        return {
+            "pose": pose,
+            "grasp_axis": grasp_axis,
+            "long_axis": long_axis,
+            "short_axis": grasp_axis,
+            "short_extent": short_extent,
+            "long_extent": long_extent,
+            "gripper_closing_axis": self.gripper_closing_axis,
+            "score": score,
+            "top_point_count": int(points.shape[0]),
+            "top_pixels": pixels,
+            "finger_points": finger_points,
+            "finger_pixels": finger_pixels,
+            "table_z": table_z_at_xy(
+                center[0],
+                center[1],
+                plane_normal,
+                plane_offset,
+            ),
+            "height_above_table": top_height,
+            "planner": "bbox_center_oriented",
+        }
 
     def make_parallel_jaw_fit_grasp(
         self,
@@ -1068,11 +1430,16 @@ def normalize_grasp_planner(value):
         "real_pc_pca": "real_pc_pca",
         "pc_pca": "real_pc_pca",
         "pc_grasp": "real_pc_pca",
+        "bbox_center": "bbox_center_oriented",
+        "bbox_center_oriented": "bbox_center_oriented",
+        "bbox_oriented": "bbox_center_oriented",
+        "yolo_center": "bbox_center_oriented",
     }
     if planner not in aliases:
         raise ValueError(
             "yolo_grasp_planner must be one of: "
-            "pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca"
+            "pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca, "
+            "bbox_center_oriented"
         )
     return aliases[planner]
 
@@ -1086,7 +1453,7 @@ def normalize_place_mode(value):
     raise ValueError("class_place_mode must be 'translation' or 'absolute'")
 
 
-def bbox_narrow_axis_3d(points, pixels, xyxy):
+def bbox_narrow_axis_3d(points, pixels, xyxy, min_side_points=3):
     x_min, y_min, x_max, y_max = xyxy
     width = float(x_max - x_min)
     height = float(y_max - y_min)
@@ -1097,7 +1464,10 @@ def bbox_narrow_axis_3d(points, pixels, xyxy):
     low, high = np.percentile(pixel_axis_values, [20.0, 80.0])
     low_points = points[pixel_axis_values <= low]
     high_points = points[pixel_axis_values >= high]
-    if low_points.shape[0] < 3 or high_points.shape[0] < 3:
+    if (
+        low_points.shape[0] < min_side_points
+        or high_points.shape[0] < min_side_points
+    ):
         return None
 
     axis = high_points.mean(axis=0) - low_points.mean(axis=0)
@@ -1121,7 +1491,13 @@ def bbox_center_point_3d(points, pixels, xyxy):
         dtype=float,
     )
     pixel_distances = np.linalg.norm(pixels.astype(float) - center_pixel, axis=1)
-    return points[int(np.argmin(pixel_distances))].copy()
+    nearest_count = min(points.shape[0], 12)
+    if nearest_count <= 0:
+        return None
+    nearest_indices = np.argpartition(pixel_distances, nearest_count - 1)[
+        :nearest_count
+    ]
+    return np.median(points[nearest_indices], axis=0)
 
 
 def normalize_class_name(names, fallback_names, class_id):
