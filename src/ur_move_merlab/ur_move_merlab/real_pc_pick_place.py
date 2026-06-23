@@ -830,7 +830,7 @@ class RealPointCloudPickPlace(RealClickPickPlace):
         if not self._compute_and_execute_cartesian_path(grasp_pose):
             self.get_logger().error("Failed to move to grasp pose")
             return False
-        if not self._send_gripper_goal(self.gripper_closed_position, max_effort=40.0):
+        if not self._send_pick_gripper_close(max_effort=40.0):
             return False
         if not self._compute_and_execute_cartesian_path(lift_pose):
             self.get_logger().error("Failed to move to lift pose")

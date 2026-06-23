@@ -113,6 +113,7 @@ def generate_launch_description():
     yolo_iou = LaunchConfiguration("yolo_iou")
     yolo_class_names = LaunchConfiguration("yolo_class_names")
     yolo_allowed_classes = LaunchConfiguration("yolo_allowed_classes")
+    yolo_roi_xywh = LaunchConfiguration("yolo_roi_xywh")
     yolo_box_padding_px = LaunchConfiguration("yolo_box_padding_px")
     yolo_min_points_in_box = LaunchConfiguration("yolo_min_points_in_box")
     yolo_grasp_planner = LaunchConfiguration("yolo_grasp_planner")
@@ -585,6 +586,7 @@ def generate_launch_description():
                 "yolo_iou": yolo_iou,
                 "yolo_class_names": yolo_class_names,
                 "yolo_allowed_classes": yolo_allowed_classes,
+                "yolo_roi_xywh": yolo_roi_xywh,
                 "yolo_box_padding_px": yolo_box_padding_px,
                 "yolo_min_points_in_box": yolo_min_points_in_box,
                 "yolo_grasp_planner": yolo_grasp_planner,
@@ -876,6 +878,11 @@ def generate_launch_description():
                 "yolo_allowed_classes",
                 default_value="['glass', 'paper', 'metal', 'plastic']",
                 description="YOLO class names allowed for grasping.",
+            ),
+            DeclareLaunchArgument(
+                "yolo_roi_xywh",
+                default_value="[15.0, 15.0, 610.0, 450.0]",
+                description="Image ROI for YOLO inference as [x, y, width, height]. Set width or height <= 0 to use the full image.",
             ),
             DeclareLaunchArgument(
                 "yolo_box_padding_px",

@@ -30,6 +30,7 @@ def generate_launch_description():
     yolo_model_path = LaunchConfiguration("yolo_model_path")
     yolo_conf = LaunchConfiguration("yolo_conf")
     yolo_iou = LaunchConfiguration("yolo_iou")
+    yolo_roi_xywh = LaunchConfiguration("yolo_roi_xywh")
     yolo_box_padding_px = LaunchConfiguration("yolo_box_padding_px")
     yolo_min_points_in_box = LaunchConfiguration("yolo_min_points_in_box")
     yolo_grasp_planner = LaunchConfiguration("yolo_grasp_planner")
@@ -72,7 +73,7 @@ def generate_launch_description():
             "launch_get_object_pose": "false",
             "launch_real_pc_pick_place": "false",
             "launch_real_yolo_pc_pick_place": "true",
-            "initial_pose_xyzrpy": "[-0.257, -0.451, 0.158, -0.7, 0.71, 0.0, 0.0]",
+            "initial_pose_xyzrpy": "[0.0, -0.451, 0.13, -0.707107, 0.707107, 0.0, 0.0]",
             "pc_max_objects": pc_max_objects,
             "pc_plane_distance_threshold": pc_plane_distance_threshold,
             "pc_gripper_closing_axis": pc_gripper_closing_axis,
@@ -89,6 +90,7 @@ def generate_launch_description():
             "yolo_model_path": yolo_model_path,
             "yolo_conf": yolo_conf,
             "yolo_iou": yolo_iou,
+            "yolo_roi_xywh": yolo_roi_xywh,
             "yolo_box_padding_px": yolo_box_padding_px,
             "yolo_min_points_in_box": yolo_min_points_in_box,
             "yolo_grasp_planner": yolo_grasp_planner,
@@ -203,7 +205,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "yolo_model_path",
-                default_value="src/RecyclingRobot/Yolo/best.pt",
+                default_value="src/RecyclingRobot/Yolo/yolo23062026.pt",
                 description="Path to the trained Ultralytics YOLO detection model.",
             ),
             DeclareLaunchArgument(
@@ -217,18 +219,23 @@ def generate_launch_description():
                 description="YOLO NMS IoU threshold.",
             ),
             DeclareLaunchArgument(
+                "yolo_roi_xywh",
+                default_value="[40.0, 0.0, 560.0, 410.0]",
+                description="Image ROI for YOLO inference as [x, y, width, height]. Set width or height <= 0 to use the full image.",
+            ),
+            DeclareLaunchArgument(
                 "yolo_box_padding_px",
                 default_value="4.0",
                 description="Pixel padding around YOLO boxes for point-cloud filtering.",
             ),
             DeclareLaunchArgument(
                 "yolo_min_points_in_box",
-                default_value="50",
+                default_value="55",
                 description="Minimum object-support point-cloud samples above the YOLO-box local base before using the full point-cloud grasp planner.",
             ),
             DeclareLaunchArgument(
                 "yolo_grasp_planner",
-                default_value="real_pc_pca",
+                default_value="bbox_center_oriented",
                 description="YOLO grasp planner: pca, bbox_narrow_side, parallel_jaw_fit, real_pc_pca, or bbox_center_oriented.",
             ),
             DeclareLaunchArgument(
@@ -293,12 +300,12 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "robot_speed_scaling",
-                default_value="0.25",
+                default_value="0.9",
                 description="MoveIt max velocity scaling factor for YOLO pick-place motions, in [0.0, 1.0].",
             ),
             DeclareLaunchArgument(
                 "robot_acceleration_scaling",
-                default_value="0.2",
+                default_value="0.5",
                 description="MoveIt max acceleration scaling factor for YOLO pick-place motions, in [0.0, 1.0].",
             ),
             DeclareLaunchArgument(
@@ -308,22 +315,22 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "glass_place_translation",
-                default_value="[0.15, -0.5, -0.1]",
+                default_value="[0.38, -0.45, -0.0]",
                 description="Glass place target. Absolute XYZ when class_place_mode:=absolute; otherwise relative translation.",
             ),
             DeclareLaunchArgument(
                 "paper_place_translation",
-                default_value="[-0.53, -0.33, -0.1]",
+                default_value="[-0.38, -0.45, -0.0]",
                 description="Paper place target. Absolute XYZ when class_place_mode:=absolute; otherwise relative translation.",
             ),
             DeclareLaunchArgument(
                 "metal_place_translation",
-                default_value="[0.15, -0.7, -0.1]",
+                default_value="[0.38, -0.76, -0.0]",
                 description="Metal place target. Absolute XYZ when class_place_mode:=absolute; otherwise relative translation.",
             ),
             DeclareLaunchArgument(
                 "plastic_place_translation",
-                default_value="[-0.53, -0.5, -0.1]",
+                default_value="[-0.38, -0.76, -0.0]",
                 description="Plastic place target. Absolute XYZ when class_place_mode:=absolute; otherwise relative translation.",
             ),
             real_stack,

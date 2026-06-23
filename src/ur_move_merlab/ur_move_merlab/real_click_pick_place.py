@@ -133,12 +133,12 @@ class RealClickPickPlace(Node):
         self.declare_parameter("place_translation", [0.15, 0.0, 0.0])
         self.declare_parameter("enforce_workspace_bounds", True)
         self.declare_parameter("controller_name", "scaled_joint_trajectory_controller")
-        self.declare_parameter("move_acc", 0.2)
-        self.declare_parameter("move_vel", 0.1)
+        self.declare_parameter("move_acc", 0.4)
+        self.declare_parameter("move_vel", 0.3)
         self.declare_parameter("tool_orientation_rpy", [0.041, -3.19, -0.113])
         self.declare_parameter("workspace_min", [-0.8, -0.6, -0.1])
         self.declare_parameter("workspace_max", [0.8, 0.6, 0.7])
-        self.declare_parameter("gripper_settle_sec", 1.0)
+        self.declare_parameter("gripper_settle_sec", 0.25)
         self.declare_parameter("use_gripper", False)
         self.declare_parameter("gripper_backend", "urx")
         self.declare_parameter("gripper_robot_ip", "192.168.1.2")
@@ -231,6 +231,8 @@ class RealClickPickPlace(Node):
         self.gripper_closed_position = float(
             self.get_parameter("gripper_closed_position").value
         )
+        self._gripper_is_open = None
+        self._allow_next_gripper_close = False
         self.robot_tf_ready_timeout_sec = self.get_parameter(
             "robot_tf_ready_timeout_sec"
         ).value
@@ -655,7 +657,7 @@ class RealClickPickPlace(Node):
             else:
                 self.get_logger().info("Closing Robotiq gripper via URX")
                 self._urx_gripper.close_gripper()
-            time.sleep(self.gripper_settle_sec)
+            #time.sleep(self.gripper_settle_sec)
             if self.resend_robot_program_after_gripper:
                 return self._resend_robot_program_after_urscript()
             return True
@@ -696,7 +698,7 @@ class RealClickPickPlace(Node):
             return False
 
         self.get_logger().info(f"UR robot program resent: {result.message}")
-        time.sleep(1.0)
+        time.sleep(0.2)
         return True
 
     def close_gripper_backend(self):
@@ -723,8 +725,26 @@ class RealClickPickPlace(Node):
             )
             return True
 
+        midpoint = (self.gripper_open_position + self.gripper_closed_position) * 0.5
+        requested_open = position <= midpoint
+        if not requested_open and not self._allow_next_gripper_close:
+            self.get_logger().warn(
+                "Skipping gripper close command because it was not issued from the pick step"
+            )
+            return True
+        self._allow_next_gripper_close = False
+
+        if requested_open and self._gripper_is_open is True:
+            self.get_logger().info(
+                "Skipping redundant gripper open command because it is already open"
+            )
+            return True
+
         if self.gripper_backend == "urx":
-            return self._send_urx_gripper_goal(position)
+            success = self._send_urx_gripper_goal(position)
+            if success:
+                self._gripper_is_open = requested_open
+            return success
 
         if self.gripper_backend != "action":
             self.get_logger().error(
@@ -773,7 +793,15 @@ class RealClickPickPlace(Node):
             return False
 
         self.get_logger().info("Gripper action completed")
+        self._gripper_is_open = requested_open
         return True
+
+    def _send_pick_gripper_close(self, max_effort: float) -> bool:
+        self._allow_next_gripper_close = True
+        return self._send_gripper_goal(
+            position=self.gripper_closed_position,
+            max_effort=max_effort,
+        )
 
     def transform_sample_point(self, sample_point):
         if self.use_robot_pose_for_camera:
@@ -1152,9 +1180,7 @@ class RealClickPickPlace(Node):
             return False
 
         # Close gripper
-        if not self._send_gripper_goal(
-            position=self.gripper_closed_position, max_effort=100.0
-        ):
+        if not self._send_pick_gripper_close(max_effort=100.0):
             return False
 
         # Lift

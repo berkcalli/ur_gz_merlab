@@ -155,8 +155,9 @@ class Robotiq_Two_Finger_Gripper(object):
         self.socket_port = socket_port
         self.socket_name = socket_name
         self.logger = logging.getLogger(u"robotiq")
+        self.activated = False
 
-    def _get_new_urscript(self):
+    def _get_base_urscript(self):
         """
         Set up a new URScript to communicate with gripper
         """
@@ -179,14 +180,20 @@ class Robotiq_Two_Finger_Gripper(object):
         urscript._set_gripper_speed(self.speed)
         urscript._set_gripper_force(self.force)
 
-        # Initialize the gripper
+        return urscript
+
+    def activate_gripper(self):
+        if self.activated:
+            return
+
+        urscript = self._get_base_urscript()
         urscript._set_robot_activate()
         urscript._set_gripper_activate()
+        urscript._sleep(0.2)
 
-        # Wait on activation to avoid USB conflicts
-        urscript._sleep(0.1)
-
-        return urscript
+        self.robot.send_program(urscript())
+        time.sleep(0.2)
+        self.activated = True
 
     def gripper_action(self, value):
         """
@@ -195,10 +202,13 @@ class Robotiq_Two_Finger_Gripper(object):
         0 is open
         255 is closed
         """
-        urscript = self._get_new_urscript()
+        if not self.activated:
+            self.activate_gripper()
+
+        urscript = self._get_base_urscript()
 
         # Move to the position
-        sleep = 2.0
+        sleep = 0.5
         urscript._set_gripper_position(value)
         urscript._sleep(sleep)
 

@@ -52,6 +52,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         self.declare_parameter("yolo_iou", 0.45)
         self.declare_parameter("yolo_class_names", DEFAULT_CLASS_NAMES)
         self.declare_parameter("yolo_allowed_classes", DEFAULT_CLASS_NAMES)
+        self.declare_parameter("yolo_roi_xywh", [15.0, 15.0, 610.0, 450.0])
         self.declare_parameter("yolo_box_padding_px", 4.0)
         self.declare_parameter("yolo_min_points_in_box", 35)
         self.declare_parameter("yolo_grasp_planner", "pca")
@@ -91,6 +92,10 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
                 "yolo_allowed_classes",
             )
         }
+        self.yolo_roi_xywh = roi_from_parameter(
+            self.get_parameter("yolo_roi_xywh").value,
+            "yolo_roi_xywh",
+        )
         self.yolo_box_padding_px = float(
             self.get_parameter("yolo_box_padding_px").value
         )
@@ -175,6 +180,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             "YOLO point-cloud pick-place ready: "
             f"model={self.yolo_model_path}, "
             f"classes={sorted(self.yolo_allowed_classes)}, "
+            f"roi_xywh={self.yolo_roi_xywh}, "
             f"grasp_planner={self.yolo_grasp_planner}, "
             f"class_place_mode={self.class_place_mode}, "
             f"speed_scaling={self.move_vel:.3f}, "
@@ -1140,8 +1146,9 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         return best
 
     def detect_objects(self, image):
+        detection_image, roi_origin = crop_image_to_roi(image, self.yolo_roi_xywh)
         results = self.yolo_model.predict(
-            source=image,
+            source=detection_image,
             imgsz=self.yolo_imgsz,
             conf=self.yolo_conf,
             iou=self.yolo_iou,
@@ -1162,6 +1169,8 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             if class_name.lower() not in self.yolo_allowed_classes:
                 continue
             xyxy = box.xyxy[0].detach().cpu().numpy().astype(float)
+            xyxy[[0, 2]] += roi_origin[0]
+            xyxy[[1, 3]] += roi_origin[1]
             detections.append(
                 {
                     "class_id": class_id,
@@ -1249,7 +1258,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
         lift_pose.header.frame_id = self._motion_frame
         lift_pose.pose.position.x = point[0]
         lift_pose.pose.position.y = point[1]
-        lift_pose.pose.position.z = grasp_z + self.lift_distance_z
+        lift_pose.pose.position.z = grasp_z + self.lift_distance_z + 0.2
         lift_pose.pose.orientation = q
 
         place_hover_pose = PoseStamped()
@@ -1357,6 +1366,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             return
 
         image = self.latest_image.copy()
+        draw_roi_overlay(image, self.yolo_roi_xywh)
         detection = candidate.get("detection")
         if detection is not None:
             draw_detection_box(image, detection, selected=True)
@@ -1380,6 +1390,7 @@ class RealYoloPointCloudPickPlace(RealPointCloudPickPlace):
             return
 
         canvas = image.copy()
+        draw_roi_overlay(canvas, self.yolo_roi_xywh)
         for detection in detections:
             draw_detection_box(
                 canvas,
@@ -1404,6 +1415,33 @@ def string_list_from_parameter(value, parameter_name):
         return [str(item).strip() for item in value]
     except TypeError as exc:
         raise ValueError(f"{parameter_name} must be a string list") from exc
+
+
+def roi_from_parameter(value, parameter_name):
+    roi = float_list_from_parameter(value, parameter_name)
+    if len(roi) != 4:
+        raise ValueError(f"{parameter_name} must have 4 values: [x, y, width, height]")
+    return roi
+
+
+def crop_image_to_roi(image, roi_xywh):
+    x_min, y_min, x_max, y_max = roi_bounds_for_image(image, roi_xywh)
+    if x_min == 0 and y_min == 0 and x_max == image.shape[1] and y_max == image.shape[0]:
+        return image, (0.0, 0.0)
+    return image[y_min:y_max, x_min:x_max], (float(x_min), float(y_min))
+
+
+def roi_bounds_for_image(image, roi_xywh):
+    height, width = image.shape[:2]
+    x, y, roi_width, roi_height = roi_xywh
+    if roi_width <= 0.0 or roi_height <= 0.0:
+        return 0, 0, width, height
+
+    x_min = max(0, min(width - 1, int(round(x))))
+    y_min = max(0, min(height - 1, int(round(y))))
+    x_max = max(x_min + 1, min(width, int(round(x + roi_width))))
+    y_max = max(y_min + 1, min(height, int(round(y + roi_height))))
+    return x_min, y_min, x_max, y_max
 
 
 def clamp_scaling_factor(value, parameter_name):
@@ -1540,6 +1578,22 @@ def draw_detection_box(image, detection, selected=False):
         image,
         label,
         (x_min, max(18, y_min - 6)),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        color,
+        2,
+        cv2.LINE_AA,
+    )
+
+
+def draw_roi_overlay(image, roi_xywh):
+    x_min, y_min, x_max, y_max = roi_bounds_for_image(image, roi_xywh)
+    color = (0, 255, 255)
+    cv2.rectangle(image, (x_min, y_min), (x_max - 1, y_max - 1), color, 2)
+    cv2.putText(
+        image,
+        "YOLO ROI",
+        (x_min + 6, min(image.shape[0] - 8, y_min + 22)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.55,
         color,
